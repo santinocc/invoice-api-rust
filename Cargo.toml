@@ -1,0 +1,10 @@
+[package]
+name = "invoice-api-rust"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+description = "An invoice API in Rust (Axum, Tokio, SQLx), built as a learning project and benchmarked against a Go version."
+license = "MIT"
+publish = false
+
+[dependencies]

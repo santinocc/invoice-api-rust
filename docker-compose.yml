@@ -1,0 +1,42 @@
+# Local services for development. The ports differ from the Go project's (5432) so both can run at once.
+# Start:  docker compose up -d
+# Stop:   docker compose down        (keeps the data)
+# Reset:  docker compose down -v     (deletes the data)
+services:
+  db:
+    image: postgres:17.10-alpine # same major version as the Go project's database
+    environment:
+      POSTGRES_USER: invoice
+      POSTGRES_PASSWORD: invoice # local development only, not a real secret
+      POSTGRES_DB: invoice
+    ports:
+      - "127.0.0.1:5434:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U invoice -d invoice"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+  # Cache and rate limiting (later stages).
+  redis:
+    image: redis:8.8.4-alpine
+    ports:
+      - "127.0.0.1:6380:6379"
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+  # Trace viewer (later stages). The UI is at http://localhost:16686; the service sends traces to port 4317 (OTLP over gRPC).
+  jaeger:
+    image: jaegertracing/jaeger:2.23.0
+    ports:
+      - "127.0.0.1:16686:16686"
+      - "127.0.0.1:4317:4317"
+      - "127.0.0.1:4318:4318"
+
+volumes:
+  pgdata:
