@@ -8,3 +8,4 @@ license = "MIT"
 publish = false
 
 [dependencies]
+time = { version = "=0.3.55", features = ["parsing", "macros"] }

@@ -1,4 +1,6 @@
 use std::fmt;
+use time::Date;
+use time::macros::format_description;
 
 impl fmt::Display for ValidationError {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
@@ -10,6 +12,11 @@ impl fmt::Display for ValidationError {
         };
         write!(f, "{message}")
     }
+}
+
+pub fn parse_day(text: &str) -> Option<Date> {
+    let format = format_description!("[year]-[month]-[day]");
+    Date::parse(text, &format).ok()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -303,5 +310,20 @@ mod tests {
             ValidationError::InvalidUnitPrice.to_string(),
             "item unit_price cannot be negative"
         );
+    }
+
+    #[test]
+    fn a_valid_day_is_parsed() {
+        assert!(parse_day("2026-11-28").is_some());
+    }
+
+    #[test]
+    fn a_day_without_zero_padding_is_rejected() {
+        assert!(parse_day("2026-2-3").is_none());
+    }
+
+    #[test]
+    fn non_existing_date_is_rejected() {
+        assert!(parse_day("2026-02-30").is_none());
     }
 }
