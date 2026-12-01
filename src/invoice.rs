@@ -54,9 +54,52 @@ pub fn calculate_totals(items: &[LineItem]) -> Totals {
     }
 }
 
+pub struct Invoice {
+    pub vendor: String,
+    pub items: Vec<LineItem>,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum ValidationError {
+    VendorRequired,
+    NoItems,
+    InvalidQuantity,
+    InvalidUnitPrice,
+}
+
+impl Invoice {
+    pub fn validate(&self) -> Result<(), ValidationError> {
+        if self.vendor.is_empty() {
+            return Err(ValidationError::VendorRequired);
+        }
+        if self.items.is_empty() {
+            return Err(ValidationError::NoItems);
+        }
+        for item in &self.items {
+            if item.quantity <= 0 {
+                return Err(ValidationError::InvalidQuantity);
+            }
+            if item.unit_price < 0 {
+                return Err(ValidationError::InvalidUnitPrice);
+            }
+        }
+
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn line_item(quantity: i32, unit_price: i64) -> LineItem {
+        LineItem {
+            tax_rate: TaxRate::Standard,
+            description: String::from("item"),
+            quantity,
+            unit_price,
+        }
+    }
 
     #[test]
     fn amount_is_quantity_times_unit_price() {
@@ -169,5 +212,50 @@ mod tests {
                 total: 0,
             }
         );
+    }
+
+    #[test]
+    fn a_valid_invoice_is_ok() {
+        let invoice = Invoice {
+            vendor: String::from("Acme"),
+            items: vec![line_item(1, 1000)],
+        };
+        assert_eq!(invoice.validate(), Ok(()));
+    }
+
+    #[test]
+    fn vendor_is_required() {
+        let invoice = Invoice {
+            vendor: String::new(),
+            items: vec![line_item(1, 1000)],
+        };
+        assert_eq!(invoice.validate(), Err(ValidationError::VendorRequired));
+    }
+
+    #[test]
+    fn no_items_is_rejected() {
+        let invoice = Invoice {
+            vendor: String::from("Acme"),
+            items: vec![],
+        };
+        assert_eq!(invoice.validate(), Err(ValidationError::NoItems));
+    }
+
+    #[test]
+    fn quantity_zero_is_rejected() {
+        let invoice = Invoice {
+            vendor: String::from("Acme"),
+            items: vec![line_item(0, 1000)],
+        };
+        assert_eq!(invoice.validate(), Err(ValidationError::InvalidQuantity));
+    }
+
+    #[test]
+    fn negative_price_is_rejected() {
+        let invoice = Invoice {
+            vendor: String::from("Acme"),
+            items: vec![line_item(1, -5)],
+        };
+        assert_eq!(invoice.validate(), Err(ValidationError::InvalidUnitPrice));
     }
 }
