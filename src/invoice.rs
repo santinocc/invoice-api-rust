@@ -1,3 +1,17 @@
+use std::fmt;
+
+impl fmt::Display for ValidationError {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        let message = match self {
+            ValidationError::VendorRequired => "vendor is required",
+            ValidationError::NoItems => "at least one item is required",
+            ValidationError::InvalidQuantity => "item quantity must be positive",
+            ValidationError::InvalidUnitPrice => "item unit_price cannot be negative",
+        };
+        write!(f, "{message}")
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum TaxRate {
     Reduced,
@@ -257,5 +271,37 @@ mod tests {
             items: vec![line_item(1, -5)],
         };
         assert_eq!(invoice.validate(), Err(ValidationError::InvalidUnitPrice));
+    }
+
+    #[test]
+    fn vendor_required_message() {
+        assert_eq!(
+            ValidationError::VendorRequired.to_string(),
+            "vendor is required"
+        );
+    }
+
+    #[test]
+    fn no_items_message() {
+        assert_eq!(
+            ValidationError::NoItems.to_string(),
+            "at least one item is required"
+        );
+    }
+
+    #[test]
+    fn invalid_quantity_message() {
+        assert_eq!(
+            ValidationError::InvalidQuantity.to_string(),
+            "item quantity must be positive"
+        );
+    }
+
+    #[test]
+    fn invalid_unit_price_message() {
+        assert_eq!(
+            ValidationError::InvalidUnitPrice.to_string(),
+            "item unit_price cannot be negative"
+        );
     }
 }
