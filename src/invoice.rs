@@ -9,6 +9,9 @@ impl fmt::Display for ValidationError {
             ValidationError::NoItems => "at least one item is required",
             ValidationError::InvalidQuantity => "item quantity must be positive",
             ValidationError::InvalidUnitPrice => "item unit_price cannot be negative",
+            ValidationError::InvalidIssueDate => "issue_date must be YYYY-MM-DD",
+            ValidationError::InvalidDueDate => "due_date must be YYYY-MM-DD",
+            ValidationError::DueBeforeIssue => "due_date is before issue_date",
         };
         write!(f, "{message}")
     }
@@ -77,6 +80,8 @@ pub fn calculate_totals(items: &[LineItem]) -> Totals {
 
 pub struct Invoice {
     pub vendor: String,
+    pub issue_date: String,
+    pub due_date: String,
     pub items: Vec<LineItem>,
 }
 
@@ -86,12 +91,24 @@ pub enum ValidationError {
     NoItems,
     InvalidQuantity,
     InvalidUnitPrice,
+    InvalidIssueDate,
+    InvalidDueDate,
+    DueBeforeIssue,
 }
 
 impl Invoice {
     pub fn validate(&self) -> Result<(), ValidationError> {
         if self.vendor.is_empty() {
             return Err(ValidationError::VendorRequired);
+        }
+        let Some(issue) = parse_day(&self.issue_date) else {
+            return Err(ValidationError::InvalidIssueDate);
+        };
+        let Some(due) = parse_day(&self.due_date) else {
+            return Err(ValidationError::InvalidDueDate);
+        };
+        if due < issue {
+            return Err(ValidationError::DueBeforeIssue);
         }
         if self.items.is_empty() {
             return Err(ValidationError::NoItems);
@@ -119,6 +136,15 @@ mod tests {
             description: String::from("item"),
             quantity,
             unit_price,
+        }
+    }
+
+    fn valid_invoice(vendor: &str, items: Vec<LineItem>) -> Invoice {
+        Invoice {
+            vendor: String::from(vendor),
+            issue_date: String::from("2026-11-01"),
+            due_date: String::from("2026-11-30"),
+            items,
         }
     }
 
@@ -237,46 +263,31 @@ mod tests {
 
     #[test]
     fn a_valid_invoice_is_ok() {
-        let invoice = Invoice {
-            vendor: String::from("Acme"),
-            items: vec![line_item(1, 1000)],
-        };
+        let invoice = valid_invoice("Acme", vec![line_item(1, 1000)]);
         assert_eq!(invoice.validate(), Ok(()));
     }
 
     #[test]
     fn vendor_is_required() {
-        let invoice = Invoice {
-            vendor: String::new(),
-            items: vec![line_item(1, 1000)],
-        };
+        let invoice = valid_invoice("", vec![line_item(1, 1000)]);
         assert_eq!(invoice.validate(), Err(ValidationError::VendorRequired));
     }
 
     #[test]
     fn no_items_is_rejected() {
-        let invoice = Invoice {
-            vendor: String::from("Acme"),
-            items: vec![],
-        };
+        let invoice = valid_invoice("Acme", vec![]);
         assert_eq!(invoice.validate(), Err(ValidationError::NoItems));
     }
 
     #[test]
     fn quantity_zero_is_rejected() {
-        let invoice = Invoice {
-            vendor: String::from("Acme"),
-            items: vec![line_item(0, 1000)],
-        };
+        let invoice = valid_invoice("Acme", vec![line_item(0, 1000)]);
         assert_eq!(invoice.validate(), Err(ValidationError::InvalidQuantity));
     }
 
     #[test]
     fn negative_price_is_rejected() {
-        let invoice = Invoice {
-            vendor: String::from("Acme"),
-            items: vec![line_item(1, -5)],
-        };
+        let invoice = valid_invoice("Acme", vec![line_item(1, -5)]);
         assert_eq!(invoice.validate(), Err(ValidationError::InvalidUnitPrice));
     }
 
@@ -325,5 +336,40 @@ mod tests {
     #[test]
     fn non_existing_date_is_rejected() {
         assert!(parse_day("2026-02-30").is_none());
+    }
+
+    #[test]
+    fn issue_date_must_be_a_real_date() {
+        let mut invoice = valid_invoice("Acme", vec![line_item(1, 1000)]);
+        invoice.issue_date = String::from("2026-2-3");
+        assert_eq!(invoice.validate(), Err(ValidationError::InvalidIssueDate));
+    }
+
+    #[test]
+    fn due_date_is_invalid() {
+        let mut invoice = valid_invoice("Acme", vec![line_item(1, 1000)]);
+        invoice.due_date = String::from("tomorrow");
+        assert_eq!(invoice.validate(), Err(ValidationError::InvalidDueDate));
+    }
+
+    #[test]
+    fn due_date_cannot_be_before_issue_date() {
+        let mut invoice = valid_invoice("Acme", vec![line_item(1, 1000)]);
+        invoice.due_date = String::from("2026-10-31");
+        assert_eq!(invoice.validate(), Err(ValidationError::DueBeforeIssue));
+    }
+
+    #[test]
+    fn same_day_is_allowed() {
+        let mut invoice = valid_invoice("Acme", vec![line_item(1, 1000)]);
+        invoice.due_date = String::from("2026-11-01");
+        assert_eq!(invoice.validate(), Ok(()));
+    }
+
+    #[test]
+    fn date_errors_are_reported_before_item_errors() {
+        let mut invoice = valid_invoice("Acme", vec![]);
+        invoice.issue_date = String::from("tomorrow");
+        assert_eq!(invoice.validate(), Err(ValidationError::InvalidIssueDate));
     }
 }
