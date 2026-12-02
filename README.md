@@ -6,15 +6,20 @@ This is a learning project, built with guidance from Claude Code. The assistant 
 
 ## Status
 
-Stage 0 of 8 is finished. This list shows only what is actually done.
+Stages 0 and 1 of 8 are finished. This list shows only what is actually done.
 
 - [x] A Cargo project with the compiler pinned (Rust 1.99.0), and CI that runs `cargo fmt --check`, `cargo clippy` and `cargo test`
 - [x] A local environment in Docker Compose: PostgreSQL, Redis and Jaeger (a trace viewer)
 - [x] The database schema, copied from the Go project as the first SQLx migration
+- [x] Stage 1, the domain rules in plain Rust with 41 unit tests, no web framework yet:
+  - tax per rate, rounded down once per rate, as in the Go service
+  - invoice validation, with the same error messages and the same order of checks
+  - strict `YYYY-MM-DD` dates, using the `time` crate
+  - reconcile: matching bank transactions to invoices by amount, then by vendor, with two passes so a double claim is ambiguous
+  - validation of the reconcile request (1 to 1000 transactions, unique ids, positive amounts, valid dates)
 
 Not done yet:
 
-- [ ] Stage 1: the domain rules (tax per rate, reconciliation) with unit tests
 - [ ] Stage 2: the HTTP API (Axum) and PostgreSQL (SQLx)
 - [ ] Stage 3: a background worker and graceful shutdown (Tokio)
 - [ ] Stage 4: one gRPC endpoint (Tonic)
