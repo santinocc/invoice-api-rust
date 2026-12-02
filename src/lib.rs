@@ -1,3 +1,5 @@
 //! The invoice API: domain rules first, then HTTP, storage and the rest.
 
 pub mod invoice;
+
+pub mod reconcile;
