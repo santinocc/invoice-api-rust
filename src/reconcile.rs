@@ -1,4 +1,40 @@
-use std::collections::HashMap;
+use crate::invoice::parse_day;
+use std::collections::{HashMap, HashSet};
+use std::fmt;
+
+pub const MAX_TRANSACTIONS: usize = 1000;
+
+#[derive(Debug, PartialEq)]
+pub enum TransactionError {
+    WrongCount,
+    IdRequired { index: usize },
+    DuplicatedId { index: usize, id: String },
+    AmountNotPositive { index: usize },
+    InvalidDate { index: usize },
+}
+
+impl fmt::Display for TransactionError {
+    fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        match self {
+            TransactionError::WrongCount => {
+                write!(f, "send between 1 and {MAX_TRANSACTIONS} transactions")
+            }
+            TransactionError::IdRequired { index } => {
+                write!(f, "transaction {index}: id is required")
+            }
+            TransactionError::DuplicatedId { index, id } => {
+                write!(f, "transaction {index}: duplicate id {id:?}")
+            }
+            TransactionError::AmountNotPositive { index } => {
+                write!(f, "transaction {index}: amount must be above 0")
+            }
+            TransactionError::InvalidDate { index } => {
+                write!(f, "transaction {index}: date must look like 2026-11-28")
+            }
+        }
+    }
+}
+
 // TYPES
 pub struct Transaction {
     pub id: String,
@@ -98,6 +134,32 @@ pub fn suggest(transactions: &[Transaction], invoices: &[InvoiceSummary]) -> Rec
     result
 }
 
+pub fn validate_transactions(transactions: &[Transaction]) -> Result<(), TransactionError> {
+    if transactions.is_empty() || transactions.len() > MAX_TRANSACTIONS {
+        return Err(TransactionError::WrongCount);
+    }
+
+    let mut seen: HashSet<&str> = HashSet::new();
+    for (index, transaction) in transactions.iter().enumerate() {
+        if transaction.id.is_empty() {
+            return Err(TransactionError::IdRequired { index });
+        }
+        if !seen.insert(transaction.id.as_str()) {
+            return Err(TransactionError::DuplicatedId {
+                index,
+                id: transaction.id.clone(),
+            });
+        }
+        if transaction.amount <= 0 {
+            return Err(TransactionError::AmountNotPositive { index });
+        }
+        if parse_day(&transaction.date).is_none() {
+            return Err(TransactionError::InvalidDate { index });
+        }
+    }
+    Ok(())
+}
+
 // TESTS
 #[cfg(test)]
 mod tests {
@@ -182,5 +244,116 @@ mod tests {
         );
         assert!(result.matched.is_empty());
         assert_eq!(result.ambiguous.len(), 2);
+    }
+
+    #[test]
+    fn a_duplicate_id_reports_its_position() {
+        let transactions = [
+            transaction("t1", "Aki", 600),
+            transaction("t2", "Carla", 200),
+            transaction("t1", "Aki", 300),
+        ];
+        assert_eq!(
+            validate_transactions(&transactions),
+            Err(TransactionError::DuplicatedId {
+                index: 2,
+                id: String::from("t1")
+            })
+        );
+    }
+
+    #[test]
+    fn more_than_1000_transactions_is_the_wrong_count() {
+        let transactions: Vec<Transaction> = (0..1001)
+            .map(|i| transaction(&i.to_string(), "Aki", 500))
+            .collect();
+        assert_eq!(
+            validate_transactions(&transactions),
+            Err(TransactionError::WrongCount)
+        );
+    }
+
+    #[test]
+    fn exactly_1000_transactions_is_accepted() {
+        let transactions: Vec<Transaction> = (0..1000)
+            .map(|i| transaction(&i.to_string(), "Aki", 500))
+            .collect();
+        assert_eq!(validate_transactions(&transactions), Ok(()));
+    }
+
+    #[test]
+    fn id_required() {
+        let transactions = [transaction("", "Aki", 600)];
+        assert_eq!(
+            validate_transactions(&transactions),
+            Err(TransactionError::IdRequired { index: 0 })
+        );
+    }
+
+    #[test]
+    fn amount_not_positive() {
+        let transactions = [transaction("t1", "Aki", -600)];
+        assert_eq!(
+            validate_transactions(&transactions),
+            Err(TransactionError::AmountNotPositive { index: 0 })
+        );
+    }
+
+    #[test]
+    fn invalid_date() {
+        let mut bad = transaction("t1", "Aki", 600);
+        bad.date = String::from("2026-13-13");
+        let transactions = [bad];
+        assert_eq!(
+            validate_transactions(&transactions),
+            Err(TransactionError::InvalidDate { index: 0 })
+        );
+    }
+
+    #[test]
+    fn a_valid_list_is_ok() {
+        let transactions = [transaction("t1", "Aki", 600), transaction("t2", "Ben", 200)];
+        assert_eq!(validate_transactions(&transactions), Ok(()));
+    }
+
+    #[test]
+    fn wrong_count_message() {
+        assert_eq!(
+            TransactionError::WrongCount.to_string(),
+            "send between 1 and 1000 transactions"
+        );
+    }
+
+    #[test]
+    fn id_required_message() {
+        assert_eq!(
+            TransactionError::IdRequired { index: 3 }.to_string(),
+            "transaction 3: id is required"
+        );
+    }
+
+    #[test]
+    fn duplicated_id_message_quotes_the_id() {
+        let error = TransactionError::DuplicatedId {
+            index: 2,
+            id: String::from("t1"),
+        };
+        assert_eq!(error.to_string(), "transaction 2: duplicate id \"t1\"");
+    }
+
+    #[test]
+    fn amount_not_positive_message() {
+        assert_eq!(
+            TransactionError::AmountNotPositive { index: 1 }.to_string(),
+            "transaction 1: amount must be above 0"
+        );
+    }
+
+    #[test]
+    fn invalid_date_message() {
+        assert_eq!(
+            TransactionError::InvalidDate { index: 0 }.to_string(),
+            "transaction 0: date must look like 2026-11-28"
+        );
     }
 }
