@@ -12,6 +12,7 @@ impl fmt::Display for ValidationError {
             ValidationError::InvalidIssueDate => "issue_date must be YYYY-MM-DD",
             ValidationError::InvalidDueDate => "due_date must be YYYY-MM-DD",
             ValidationError::DueBeforeIssue => "due_date is before issue_date",
+            ValidationError::InvalidTaxRate => "item tax_rate must be 8 or 10",
         };
         write!(f, "{message}")
     }
@@ -37,6 +38,7 @@ impl TaxRate {
     }
 }
 
+#[derive(Debug, PartialEq)]
 pub struct LineItem {
     pub tax_rate: TaxRate,
     pub description: String,
@@ -78,6 +80,7 @@ pub fn calculate_totals(items: &[LineItem]) -> Totals {
     }
 }
 
+#[derive(Debug, PartialEq)]
 pub struct Invoice {
     pub vendor: String,
     pub issue_date: String,
@@ -94,6 +97,7 @@ pub enum ValidationError {
     InvalidIssueDate,
     InvalidDueDate,
     DueBeforeIssue,
+    InvalidTaxRate,
 }
 
 impl Invoice {
@@ -371,5 +375,13 @@ mod tests {
         let mut invoice = valid_invoice("Acme", vec![]);
         invoice.issue_date = String::from("tomorrow");
         assert_eq!(invoice.validate(), Err(ValidationError::InvalidIssueDate));
+    }
+
+    #[test]
+    fn invalid_tax_rate_message() {
+        assert_eq!(
+            ValidationError::InvalidTaxRate.to_string(),
+            "item tax_rate must be 8 or 10"
+        );
     }
 }
