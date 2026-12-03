@@ -1,15 +1,19 @@
-use crate::invoice::{Invoice, Totals};
+use crate::invoice::{Invoice, LineItem, TaxRate, Totals};
 use sqlx::PgPool;
 use std::fmt;
 
 #[derive(Debug)]
 pub enum StoreError {
+    NotFound,
+    BadData(String),
     Database(sqlx::Error),
 }
 
 impl fmt::Display for StoreError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            StoreError::NotFound => write!(f, "not found"),
+            StoreError::BadData(what) => write!(f, "bad data in the database: {what}"),
             StoreError::Database(error) => write!(f, "database error: {error}"),
         }
     }
@@ -19,6 +23,89 @@ impl From<sqlx::Error> for StoreError {
     fn from(error: sqlx::Error) -> StoreError {
         StoreError::Database(error)
     }
+}
+
+/// What 'get_invoice' returns: the invoice as saved, with its id and its totals.
+#[derive(Debug)]
+pub struct StoredInvoice {
+    pub id: String,
+    pub invoice: Invoice,
+    pub totals: Totals,
+}
+
+fn tax_rate_from_db(code: i16) -> Result<TaxRate, StoreError> {
+    match code {
+        8 => Ok(TaxRate::Reduced),
+        10 => Ok(TaxRate::Standard),
+        other => Err(StoreError::BadData(format!("tax rate {other}"))),
+    }
+}
+
+/// Postgres code for "this text is not a valid value of the column's type", such as "inv_999" for a UUID.
+const INVALID_TEXT_REPRESENTATION: &str = "22P02";
+
+/// A malformed id means "no such invoice", not a server error.
+fn lookup_error(error: sqlx::Error) -> StoreError {
+    let bad_id = error
+        .as_database_error()
+        .and_then(|e| e.code())
+        .is_some_and(|code| code == INVALID_TEXT_REPRESENTATION);
+    if bad_id {
+        StoreError::NotFound
+    } else {
+        StoreError::Database(error)
+    }
+}
+
+pub async fn get_invoice(pool: &PgPool, id: &str) -> Result<StoredInvoice, StoreError> {
+    let row = sqlx::query!(
+        r#"SELECT id::text AS "id!", vendor, issue_date::text AS "issue_date!",
+                  due_date::text AS "due_date!", subtotal, tax, total
+                  FROM invoices
+                  WHERE id = $1::text::uuid"#,
+        id,
+    )
+    .fetch_optional(pool)
+    .await
+    .map_err(lookup_error)?
+    .ok_or(StoreError::NotFound)?;
+
+    let rows = sqlx::query!(
+        "SELECT description, quantity, unit_price, tax_rate
+         FROM invoice_items
+         WHERE invoice_id = $1::text::uuid
+         ORDER BY position",
+        id,
+    )
+    .fetch_all(pool)
+    .await?;
+
+    let items = rows
+        .into_iter()
+        .map(|r| {
+            Ok(LineItem {
+                tax_rate: tax_rate_from_db(r.tax_rate)?,
+                description: r.description,
+                quantity: r.quantity,
+                unit_price: r.unit_price,
+            })
+        })
+        .collect::<Result<Vec<_>, StoreError>>()?;
+
+    Ok(StoredInvoice {
+        id: (row.id),
+        invoice: Invoice {
+            vendor: row.vendor,
+            issue_date: row.issue_date,
+            due_date: row.due_date,
+            items,
+        },
+        totals: Totals {
+            subtotal: row.subtotal,
+            tax: row.tax,
+            total: row.total,
+        },
+    })
 }
 
 pub async fn create_invoice(

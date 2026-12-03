@@ -1,5 +1,5 @@
 use invoice_api_rust::invoice::{Invoice, LineItem, TaxRate, calculate_totals};
-use invoice_api_rust::store::create_invoice;
+use invoice_api_rust::store::{StoreError, create_invoice, get_invoice};
 use sqlx::PgPool;
 
 fn item(quantity: i32) -> LineItem {
@@ -56,4 +56,31 @@ async fn a_failing_item_rolls_everything_back(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(saved, 0);
+}
+
+#[sqlx::test]
+async fn loads_what_was_saved_in_order(pool: PgPool) {
+    let invoice = invoice(vec![item(2), item(1)]);
+    let totals = calculate_totals(&invoice.items);
+    let id = create_invoice(&pool, &invoice, &totals).await.unwrap();
+
+    let loaded = get_invoice(&pool, &id).await.unwrap();
+
+    assert_eq!(loaded.id, id);
+    assert_eq!(loaded.invoice, invoice);
+    assert_eq!(loaded.totals, totals);
+}
+
+#[sqlx::test]
+async fn an_unknown_id_is_not_found(pool: PgPool) {
+    let result = get_invoice(&pool, "7b0d1f5e-3c1a-4a52-9a43-0c2f6a5d8e11").await;
+
+    assert!(matches!(result, Err(StoreError::NotFound)));
+}
+
+#[sqlx::test]
+async fn an_id_that_is_not_a_uuid_is_not_found(pool: PgPool) {
+    let result = get_invoice(&pool, "inv_999").await;
+
+    assert!(matches!(result, Err(StoreError::NotFound)));
 }
