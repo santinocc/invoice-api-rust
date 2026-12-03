@@ -1,6 +1,6 @@
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
-use crate::invoice::{Invoice, LineItem, TaxRate, ValidationError};
+use crate::invoice::{Invoice, LineItem, TaxRate, Totals, ValidationError};
 
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -18,6 +18,26 @@ pub struct InvoiceRequest {
     pub issue_date: String,
     pub due_date: String,
     pub items: Vec<LineItemRequest>,
+}
+
+#[derive(Serialize)]
+pub struct LineItemResponse {
+    pub description: String,
+    pub quantity: i32,
+    pub unit_price: i64,
+    pub tax_rate: i64,
+}
+
+#[derive(Serialize)]
+pub struct InvoiceResponse {
+    pub id: String,
+    pub vendor: String,
+    pub issue_date: String,
+    pub due_date: String,
+    pub items: Vec<LineItemResponse>,
+    pub subtotal: i64,
+    pub tax: i64,
+    pub total: i64,
 }
 
 impl TryFrom<LineItemRequest> for LineItem {
@@ -56,9 +76,36 @@ impl TryFrom<InvoiceRequest> for Invoice {
     }
 }
 
+impl InvoiceResponse {
+    pub fn new(id: String, invoice: &Invoice, totals: &Totals) -> InvoiceResponse {
+        let items = invoice
+            .items
+            .iter()
+            .map(|i| LineItemResponse {
+                description: i.description.clone(),
+                quantity: i.quantity,
+                unit_price: i.unit_price,
+                tax_rate: i.tax_rate.percent(),
+            })
+            .collect();
+        InvoiceResponse {
+            id,
+            vendor: invoice.vendor.clone(),
+            issue_date: invoice.issue_date.clone(),
+            due_date: invoice.due_date.clone(),
+            items,
+            subtotal: totals.subtotal,
+            tax: totals.tax,
+            total: totals.total,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+
     use super::*;
+    use crate::invoice::calculate_totals;
 
     fn item_request(tax_rate: i64) -> LineItemRequest {
         LineItemRequest {
@@ -123,5 +170,40 @@ mod tests {
     fn an_unknown_field_is_a_parse_error() {
         let result = serde_json::from_str::<InvoiceRequest>(r#" { "colour": "red" }"#);
         assert!(result.is_err());
+    }
+
+    #[test]
+    fn a_response_has_the_go_shape() {
+        let invoice = Invoice {
+            vendor: String::from("Acme"),
+            issue_date: String::from("2026-11-01"),
+            due_date: String::from("2026-11-30"),
+            items: vec![LineItem {
+                tax_rate: TaxRate::Standard,
+                description: String::from("pens"),
+                quantity: 2,
+                unit_price: 150,
+            }],
+        };
+        let totals = calculate_totals(&invoice.items);
+
+        let response = InvoiceResponse::new(String::from("inv-1"), &invoice, &totals);
+
+        let json = serde_json::to_value(&response).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "id": "inv-1",
+                "vendor": "Acme",
+                "issue_date": "2026-11-01",
+                "due_date": "2026-11-30",
+                "items": [
+                    { "description": "pens", "quantity": 2, "unit_price": 150, "tax_rate": 10 }
+                ],
+                "subtotal": 300,
+                "tax": 30,
+                "total": 330
+            })
+        );
     }
 }
