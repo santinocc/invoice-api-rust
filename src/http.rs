@@ -1,5 +1,15 @@
-use axum::{Json, Router, routing::get};
+use axum::body::Bytes;
+use axum::extract::rejection::BytesRejection;
+use axum::extract::{DefaultBodyLimit, State};
+use axum::http::StatusCode;
+use axum::routing::{get, post};
+use axum::{Json, Router};
 use sqlx::PgPool;
+
+use crate::api::{InvoiceRequest, InvoiceResponse};
+use crate::error::ApiError;
+use crate::invoice::{Invoice, calculate_totals};
+use crate::store;
 
 /// What every handler can reach: today only the database pool.
 #[derive(Clone)]
@@ -11,9 +21,26 @@ async fn healthz() -> Json<serde_json::Value> {
     Json(serde_json::json!({ "status": "ok" }))
 }
 
+async fn post_invoice(
+    State(state): State<AppState>,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<(StatusCode, Json<InvoiceResponse>), ApiError> {
+    let request: InvoiceRequest = serde_json::from_slice(&body?)?;
+    let invoice = Invoice::try_from(request)?;
+    invoice.validate()?;
+    let totals = calculate_totals(&invoice.items);
+    let id = store::create_invoice(&state.pool, &invoice, &totals).await?;
+    Ok((
+        StatusCode::CREATED,
+        Json(InvoiceResponse::new(id, &invoice, &totals)),
+    ))
+}
+
 pub fn app(state: AppState) -> Router {
     Router::new()
         .route("/healthz", get(healthz))
+        .route("/invoices", post(post_invoice))
+        .layer(DefaultBodyLimit::max(1 << 20))
         .with_state(state)
 }
 
