@@ -1,6 +1,10 @@
+use std::fmt;
+
 use serde::{Deserialize, Serialize};
 
-use crate::invoice::{Invoice, LineItem, TaxRate, Totals, ValidationError};
+use crate::cursor;
+use crate::invoice::{Invoice, LineItem, TaxRate, Totals, ValidationError, parse_day};
+use crate::store::ListFilter;
 
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -98,6 +102,96 @@ impl InvoiceResponse {
             tax: totals.tax,
             total: totals.total,
         }
+    }
+}
+
+const DEFAULT_LIMIT: i64 = 20;
+const MAX_LIMIT: i64 = 100;
+
+/// The raw query string of GET /invoices. Every value is optional text; we check it ourselves.
+#[derive(Debug, Default, Deserialize)]
+pub struct ListQuery {
+    pub vendor: Option<String>,
+    pub due_before: Option<String>,
+    pub limit: Option<String>,
+    pub cursor: Option<String>,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum ListQueryError {
+    LimitNotANumber,
+    LimitOutOfRange,
+    BadDueBefore,
+    InvalidCursor,
+    BadCursor,
+}
+
+impl fmt::Display for ListQueryError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ListQueryError::LimitNotANumber => write!(f, "limit must be a whole number"),
+            ListQueryError::LimitOutOfRange => {
+                write!(f, "invalid filter: limit must be between 1 and {MAX_LIMIT}")
+            }
+            ListQueryError::BadDueBefore => write!(
+                f,
+                "invalid filter: due_before must be a date like 2026-12-31"
+            ),
+            ListQueryError::InvalidCursor => write!(f, "invalid cursor"),
+            ListQueryError::BadCursor => write!(f, "invalid filter: bad cursor"),
+        }
+    }
+}
+
+/// `?vendor=` (empty) means the same as not sending it.
+fn given(value: Option<String>) -> Option<String> {
+    value.filter(|text| !text.is_empty())
+}
+
+impl TryFrom<ListQuery> for ListFilter {
+    type Error = ListQueryError;
+
+    fn try_from(query: ListQuery) -> Result<ListFilter, ListQueryError> {
+        let limit = match given(query.limit) {
+            None => DEFAULT_LIMIT,
+            Some(text) => text
+                .parse::<i64>()
+                .map_err(|_| ListQueryError::LimitNotANumber)?,
+        };
+
+        let after = match given(query.cursor) {
+            None => None,
+            Some(text) => {
+                let cursor = cursor::decode(&text).map_err(|_| ListQueryError::InvalidCursor)?;
+                Some((cursor.due_date, cursor.id))
+            }
+        };
+
+        if !(1..=MAX_LIMIT).contains(&limit) {
+            return Err(ListQueryError::LimitOutOfRange);
+        }
+
+        let due_before = given(query.due_before);
+        if due_before
+            .as_deref()
+            .is_some_and(|day| parse_day(day).is_none())
+        {
+            return Err(ListQueryError::BadDueBefore);
+        }
+
+        if after
+            .as_ref()
+            .is_some_and(|(due_date, _)| parse_day(due_date).is_none())
+        {
+            return Err(ListQueryError::BadCursor);
+        }
+
+        Ok(ListFilter {
+            vendor: given(query.vendor),
+            due_before,
+            after,
+            limit,
+        })
     }
 }
 
@@ -205,5 +299,124 @@ mod tests {
                 "total": 330
             })
         );
+    }
+
+    fn list_query(vendor: &str, due_before: &str, limit: &str, cursor: &str) -> ListQuery {
+        let some = |text: &str| Some(text.to_string());
+        ListQuery {
+            vendor: some(vendor),
+            due_before: some(due_before),
+            limit: some(limit),
+            cursor: some(cursor),
+        }
+    }
+
+    #[test]
+    fn a_list_query_with_nothing_given_means_the_defaults() {
+        let filter = ListFilter::try_from(ListQuery::default()).unwrap();
+
+        assert_eq!(filter.vendor, None);
+        assert_eq!(filter.due_before, None);
+        assert_eq!(filter.after, None);
+        assert_eq!(filter.limit, 20);
+    }
+
+    #[test]
+    fn empty_list_values_count_as_not_given() {
+        let filter = ListFilter::try_from(list_query("", "", "", "")).unwrap();
+
+        assert_eq!(filter.vendor, None);
+        assert_eq!(filter.due_before, None);
+        assert_eq!(filter.after, None);
+        assert_eq!(filter.limit, 20);
+    }
+
+    #[test]
+    fn given_list_values_are_kept() {
+        let text = cursor::encode(&cursor::Cursor {
+            due_date: String::from("2026-11-30"),
+            id: String::from("abc"),
+        });
+
+        let filter = ListFilter::try_from(list_query("Acme", "2026-12-31", "5", &text)).unwrap();
+
+        assert_eq!(filter.vendor.as_deref(), Some("Acme"));
+        assert_eq!(filter.due_before.as_deref(), Some("2026-12-31"));
+        assert_eq!(
+            filter.after,
+            Some((String::from("2026-11-30"), String::from("abc")))
+        );
+        assert_eq!(filter.limit, 5);
+    }
+
+    #[test]
+    fn the_limit_may_be_1_or_100_but_not_0_or_101() {
+        for (limit, ok) in [("1", true), ("100", true), ("0", false), ("101", false)] {
+            let result = ListFilter::try_from(list_query("", "", limit, ""));
+
+            assert_eq!(result.is_ok(), ok, "limit {limit}");
+        }
+    }
+
+    #[test]
+    fn bad_list_values_give_the_go_messages() {
+        let someday = cursor::encode(&cursor::Cursor {
+            due_date: String::from("someday"),
+            id: String::from("abc"),
+        });
+        let cases = [
+            (
+                list_query("", "", "abc", ""),
+                "limit must be a whole number",
+            ),
+            (
+                list_query("", "", "0", ""),
+                "invalid filter: limit must be between 1 and 100",
+            ),
+            (
+                list_query("", "next-week", "", ""),
+                "invalid filter: due_before must be a date like 2026-12-31",
+            ),
+            (list_query("", "", "", "!!!"), "invalid cursor"),
+            (
+                list_query("", "", "", &someday),
+                "invalid filter: bad cursor",
+            ),
+        ];
+
+        for (query, message) in cases {
+            let error = ListFilter::try_from(query).unwrap_err();
+
+            assert_eq!(error.to_string(), message);
+        }
+    }
+
+    #[test]
+    fn with_several_bad_values_the_first_check_of_the_go_service_wins() {
+        let someday = cursor::encode(&cursor::Cursor {
+            due_date: String::from("someday"),
+            id: String::from("abc"),
+        });
+        let cases = [
+            (
+                list_query("", "x", "abc", "!!!"),
+                "limit must be a whole number",
+            ),
+            (list_query("", "x", "0", "!!!"), "invalid cursor"),
+            (
+                list_query("", "x", "0", &someday),
+                "invalid filter: limit must be between 1 and 100",
+            ),
+            (
+                list_query("", "x", "", &someday),
+                "invalid filter: due_before must be a date like 2026-12-31",
+            ),
+        ];
+
+        for (query, message) in cases {
+            let error = ListFilter::try_from(query).unwrap_err();
+
+            assert_eq!(error.to_string(), message);
+        }
     }
 }
