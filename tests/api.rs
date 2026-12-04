@@ -24,6 +24,17 @@ async fn post_invoice(app: Router, body: &str) -> (StatusCode, serde_json::Value
     (status, serde_json::from_slice(&bytes).unwrap())
 }
 
+async fn get_invoice(app: Router, id: &str) -> (StatusCode, serde_json::Value) {
+    let request = Request::builder()
+        .uri(format!("/invoices/{id}"))
+        .body(Body::empty())
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    (status, serde_json::from_slice(&bytes).unwrap())
+}
+
 #[sqlx::test]
 async fn a_valid_invoice_is_created(pool: PgPool) {
     let (status, body) = post_invoice(router(pool.clone()), VALID_BODY).await;
@@ -69,4 +80,25 @@ async fn bad_requests_are_400_with_the_go_messages(pool: PgPool) {
         .await
         .unwrap();
     assert_eq!(saved, 0);
+}
+
+#[sqlx::test]
+async fn a_saved_invoice_can_be_read_back(pool: PgPool) {
+    let (_, created) = post_invoice(router(pool.clone()), VALID_BODY).await;
+    let id = created["id"].as_str().unwrap();
+
+    let (status, body) = get_invoice(router(pool), id).await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, created);
+}
+
+#[sqlx::test]
+async fn an_unknown_or_malformed_id_is_404(pool: PgPool) {
+    for id in ["7b0d1f5e-3c1a-4a52-9a43-0c2f6a5d8e11", "inv_999"] {
+        let (status, body) = get_invoice(router(pool.clone()), id).await;
+
+        assert_eq!(status, StatusCode::NOT_FOUND, "id: {id}");
+        assert_eq!(body["error"], "invoice not found", "id: {id}");
+    }
 }

@@ -11,6 +11,8 @@ pub enum ApiError {
     BadBody,
     Invalid(ValidationError),
     Internal,
+    NotFound,
+    LoadFailed,
 }
 
 impl IntoResponse for ApiError {
@@ -27,8 +29,25 @@ impl IntoResponse for ApiError {
                 StatusCode::INTERNAL_SERVER_ERROR,
                 String::from("could not save the invoice"),
             ),
+            ApiError::NotFound => (StatusCode::NOT_FOUND, String::from("invoice not found")),
+            ApiError::LoadFailed => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                String::from("could not load the invoice"),
+            ),
         };
         (status, Json(serde_json::json!({ "error": message}))).into_response()
+    }
+}
+
+impl ApiError {
+    pub fn from_load(error: StoreError) -> ApiError {
+        match error {
+            StoreError::NotFound => ApiError::NotFound,
+            other => {
+                eprintln!("{other}");
+                ApiError::LoadFailed
+            }
+        }
     }
 }
 
@@ -96,6 +115,26 @@ mod tests {
         assert_eq!(
             body,
             serde_json::json!({ "error": "could not save the invoice"})
+        );
+    }
+
+    #[tokio::test]
+    async fn a_missing_invoice_is_404() {
+        let (status, body) = parts(ApiError::from_load(StoreError::NotFound)).await;
+        assert_eq!(status, StatusCode::NOT_FOUND);
+        assert_eq!(body, serde_json::json!({ "error": "invoice not found" }));
+    }
+
+    #[tokio::test]
+    async fn a_load_failure_is_500() {
+        let (status, body) = parts(ApiError::from_load(StoreError::Database(
+            sqlx::Error::PoolTimedOut,
+        )))
+        .await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(
+            body,
+            serde_json::json!({ "error": "could not load the invoice"})
         );
     }
 }

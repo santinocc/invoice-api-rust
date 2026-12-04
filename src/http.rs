@@ -1,6 +1,6 @@
 use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
-use axum::extract::{DefaultBodyLimit, State};
+use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -36,10 +36,25 @@ async fn post_invoice(
     ))
 }
 
+async fn get_invoice(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+) -> Result<Json<InvoiceResponse>, ApiError> {
+    let stored = store::get_invoice(&state.pool, &id)
+        .await
+        .map_err(ApiError::from_load)?;
+    Ok(Json(InvoiceResponse::new(
+        stored.id,
+        &stored.invoice,
+        &stored.totals,
+    )))
+}
+
 pub fn app(state: AppState) -> Router {
     Router::new()
         .route("/healthz", get(healthz))
         .route("/invoices", post(post_invoice))
+        .route("/invoices/{id}", get(get_invoice))
         .layer(DefaultBodyLimit::max(1 << 20))
         .with_state(state)
 }
