@@ -1,10 +1,11 @@
 use crate::invoice::{Invoice, LineItem, TaxRate, Totals};
-use sqlx::PgPool;
+use sqlx::{PgPool, Postgres, QueryBuilder};
 use std::fmt;
 
 #[derive(Debug)]
 pub enum StoreError {
     NotFound,
+    BadCursor,
     BadData(String),
     Database(sqlx::Error),
 }
@@ -15,6 +16,7 @@ impl fmt::Display for StoreError {
             StoreError::NotFound => write!(f, "not found"),
             StoreError::BadData(what) => write!(f, "bad data in the database: {what}"),
             StoreError::Database(error) => write!(f, "database error: {error}"),
+            StoreError::BadCursor => write!(f, "bad cursor"),
         }
     }
 }
@@ -145,4 +147,60 @@ pub async fn create_invoice(
     }
     tx.commit().await?;
     Ok(row.id)
+}
+
+/// Which invoices to list. `after` is the (due date, id) of the last invoice of the previous page.
+#[derive(Debug, Default)]
+pub struct ListFilter {
+    pub vendor: Option<String>,
+    pub due_before: Option<String>,
+    pub after: Option<(String, String)>,
+    pub limit: i64,
+}
+
+/// An invoice as the list shows it: no items.
+#[derive(Debug, PartialEq, sqlx::FromRow)]
+pub struct InvoiceRow {
+    pub id: String,
+    pub vendor: String,
+    pub issue_date: String,
+    pub due_date: String,
+    pub subtotal: i64,
+    pub tax: i64,
+    pub total: i64,
+}
+
+pub async fn list_invoices(
+    pool: &PgPool,
+    filter: &ListFilter,
+) -> Result<Vec<InvoiceRow>, StoreError> {
+    let mut query = QueryBuilder::<Postgres>::new(
+        "SELECT id::text AS id, vendor, issue_date::text AS issue_date, due_date::text AS due_date, \
+               subtotal, tax, total FROM invoices WHERE true",
+    );
+    if let Some(vendor) = &filter.vendor {
+        query.push(" AND vendor = ").push_bind(vendor);
+    }
+    if let Some(before) = &filter.due_before {
+        query
+            .push(" AND due_date < ")
+            .push_bind(before)
+            .push("::text::date");
+    }
+    if let Some((due_date, id)) = &filter.after {
+        query.push(" AND (due_date, id) > (");
+        query.push_bind(due_date).push("::text::date, ");
+        query.push_bind(id).push("::text::uuid)");
+    }
+    query.push(" ORDER BY invoices.due_date, invoices.id LIMIT ");
+    query.push_bind(filter.limit);
+
+    query
+        .build_query_as::<InvoiceRow>()
+        .fetch_all(pool)
+        .await
+        .map_err(|error| match lookup_error(error) {
+            StoreError::NotFound => StoreError::BadCursor,
+            other => other,
+        })
 }

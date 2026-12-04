@@ -1,5 +1,7 @@
 use invoice_api_rust::invoice::{Invoice, LineItem, TaxRate, calculate_totals};
-use invoice_api_rust::store::{StoreError, create_invoice, get_invoice};
+use invoice_api_rust::store::{
+    InvoiceRow, ListFilter, StoreError, create_invoice, get_invoice, list_invoices,
+};
 use sqlx::PgPool;
 
 fn item(quantity: i32) -> LineItem {
@@ -18,6 +20,41 @@ fn invoice(items: Vec<LineItem>) -> Invoice {
         due_date: String::from("2026-11-30"),
         items,
     }
+}
+
+fn invoice_on(vendor: &str, due_date: &str) -> Invoice {
+    Invoice {
+        vendor: String::from(vendor),
+        issue_date: String::from("2026-11-01"),
+        due_date: String::from(due_date),
+        items: vec![item(1)],
+    }
+}
+
+/// Six invoices: three share a due date (so the id has to break ties), two vendors.
+/// Returns (due_date, vendor, id), already in the order the API must give.
+async fn seed(pool: &PgPool) -> Vec<(String, String, String)> {
+    let data = [
+        ("Acme", "2026-11-30"),
+        ("Zed", "2026-11-30"),
+        ("Acme", "2026-11-30"),
+        ("Acme", "2026-12-01"),
+        ("Zed", "2026-12-01"),
+        ("Acme", "2026-12-02"),
+    ];
+    let mut rows = Vec::new();
+    for (vendor, due_date) in data {
+        let invoice = invoice_on(vendor, due_date);
+        let totals = calculate_totals(&invoice.items);
+        let id = create_invoice(pool, &invoice, &totals).await.unwrap();
+        rows.push((due_date.to_string(), vendor.to_string(), id));
+    }
+    rows.sort_by(|a, b| (&a.0, &a.2).cmp(&(&b.0, &b.2))); // the API's order: due date, then id
+    rows
+}
+
+fn ids(rows: Vec<InvoiceRow>) -> Vec<String> {
+    rows.into_iter().map(|row| row.id).collect()
 }
 
 #[sqlx::test]
@@ -83,4 +120,77 @@ async fn an_id_that_is_not_a_uuid_is_not_found(pool: PgPool) {
     let result = get_invoice(&pool, "inv_999").await;
 
     assert!(matches!(result, Err(StoreError::NotFound)));
+}
+
+#[sqlx::test]
+async fn every_combination_of_filters_matches_a_plain_rust_filter(pool: PgPool) {
+    let all = seed(&pool).await;
+    let cursor = (all[1].0.clone(), all[1].2.clone());
+
+    for with_vendor in [false, true] {
+        for with_before in [false, true] {
+            for with_cursor in [false, true] {
+                let filter = ListFilter {
+                    vendor: with_vendor.then(|| String::from("Acme")),
+                    due_before: with_before.then(|| String::from("2026-12-02")),
+                    after: with_cursor.then(|| cursor.clone()),
+                    limit: 100,
+                };
+
+                let got = ids(list_invoices(&pool, &filter).await.unwrap());
+
+                let want: Vec<String> = all
+                    .iter()
+                    .filter(|(due, vendor, id)| {
+                        (!with_vendor || vendor == "Acme")
+                            && (!with_before || due.as_str() < "2026-12-02")
+                            && (!with_cursor || (due, id) > (&cursor.0, &cursor.1))
+                    })
+                    .map(|(_, _, id)| id.clone())
+                    .collect();
+                assert_eq!(
+                    got, want,
+                    "vendor={with_vendor} before={with_before} cursor={with_cursor}"
+                );
+            }
+        }
+    }
+}
+
+#[sqlx::test]
+async fn following_the_cursor_visits_every_invoice_once(pool: PgPool) {
+    let all = seed(&pool).await;
+    let mut seen = Vec::new();
+    let mut after = None;
+
+    for _ in 0..10 {
+        let filter = ListFilter {
+            after: after.clone(),
+            limit: 2,
+            ..Default::default()
+        };
+        let page = list_invoices(&pool, &filter).await.unwrap();
+        if page.is_empty() {
+            break;
+        }
+        let last = page.last().unwrap();
+        after = Some((last.due_date.clone(), last.id.clone()));
+        seen.extend(ids(page));
+    }
+
+    let want: Vec<String> = all.into_iter().map(|(_, _, id)| id).collect();
+    assert_eq!(seen, want);
+}
+
+#[sqlx::test]
+async fn a_cursor_id_that_is_not_a_uuid_is_a_bad_cursor(pool: PgPool) {
+    let filter = ListFilter {
+        after: Some((String::from("2026-11-30"), String::from("inv_1"))),
+        limit: 5,
+        ..Default::default()
+    };
+
+    let result = list_invoices(&pool, &filter).await;
+
+    assert!(matches!(result, Err(StoreError::BadCursor)));
 }
