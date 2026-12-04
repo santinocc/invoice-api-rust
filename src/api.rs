@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::cursor;
 use crate::invoice::{Invoice, LineItem, TaxRate, Totals, ValidationError, parse_day};
-use crate::store::ListFilter;
+use crate::store::{InvoiceRow, ListFilter};
 
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -192,6 +192,62 @@ impl TryFrom<ListQuery> for ListFilter {
             after,
             limit,
         })
+    }
+}
+
+/// An invoice as the list shows it: the same fields as the full invoice, without `items`.
+#[derive(Serialize)]
+pub struct InvoiceSummaryResponse {
+    pub id: String,
+    pub vendor: String,
+    pub issue_date: String,
+    pub due_date: String,
+    pub subtotal: i64,
+    pub tax: i64,
+    pub total: i64,
+}
+
+impl From<InvoiceRow> for InvoiceSummaryResponse {
+    fn from(row: InvoiceRow) -> InvoiceSummaryResponse {
+        InvoiceSummaryResponse {
+            id: row.id,
+            vendor: row.vendor,
+            issue_date: row.issue_date,
+            due_date: row.due_date,
+            subtotal: row.subtotal,
+            tax: row.tax,
+            total: row.total,
+        }
+    }
+}
+
+/// The body of GET /invoices. `next_cursor` is left out on the last page.
+#[derive(Serialize)]
+pub struct ListResponse {
+    pub invoices: Vec<InvoiceSummaryResponse>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_cursor: Option<String>,
+}
+
+impl ListResponse {
+    /// `rows` was fetched with one row more than the page size `limit`.
+    /// If that extra row is there, there is a next page: drop it and point the cursor at the last row kept.
+    pub fn new(mut rows: Vec<InvoiceRow>, limit: i64) -> ListResponse {
+        let limit = limit as usize; // ListFilter::try_from keeps it between 1 and 100
+        let mut next_cursor = None;
+        if rows.len() > limit {
+            rows.truncate(limit);
+            next_cursor = rows.last().map(|last| {
+                cursor::encode(&cursor::Cursor {
+                    due_date: last.due_date.clone(),
+                    id: last.id.clone(),
+                })
+            });
+        }
+        ListResponse {
+            invoices: rows.into_iter().map(InvoiceSummaryResponse::from).collect(),
+            next_cursor,
+        }
     }
 }
 
@@ -418,5 +474,67 @@ mod tests {
 
             assert_eq!(error.to_string(), message);
         }
+    }
+
+    fn row(id: &str, due_date: &str) -> InvoiceRow {
+        InvoiceRow {
+            id: String::from(id),
+            vendor: String::from("Acme"),
+            issue_date: String::from("2026-11-01"),
+            due_date: String::from(due_date),
+            subtotal: 100,
+            tax: 10,
+            total: 110,
+        }
+    }
+
+    #[test]
+    fn a_short_page_has_no_next_cursor() {
+        let rows = vec![row("a", "2026-11-30"), row("b", "2026-12-01")];
+
+        let response = ListResponse::new(rows, 2);
+
+        assert_eq!(response.invoices.len(), 2);
+        assert_eq!(response.next_cursor, None);
+    }
+
+    #[test]
+    fn an_extra_row_means_a_next_page_pointing_at_the_last_row_kept() {
+        let rows = vec![
+            row("a", "2026-11-30"),
+            row("b", "2026-12-01"),
+            row("c", "2026-12-02"),
+        ];
+
+        let response = ListResponse::new(rows, 2);
+
+        assert_eq!(response.invoices.len(), 2);
+        let next = cursor::decode(&response.next_cursor.unwrap()).unwrap();
+        assert_eq!(next.due_date, "2026-12-01");
+        assert_eq!(next.id, "b");
+    }
+
+    #[test]
+    fn the_json_has_an_empty_list_and_no_cursor_when_nothing_matches() {
+        let response = ListResponse::new(Vec::new(), 20);
+
+        let json = serde_json::to_value(&response).unwrap();
+
+        assert_eq!(json, serde_json::json!({ "invoices": [] }));
+    }
+
+    #[test]
+    fn a_summary_has_no_items_key() {
+        let response = ListResponse::new(vec![row("a", "2026-11-30")], 20);
+
+        let json = serde_json::to_value(&response).unwrap();
+
+        assert_eq!(
+            json["invoices"][0],
+            serde_json::json!({
+                "id": "a", "vendor": "Acme", "issue_date": "2026-11-01",
+                "due_date": "2026-11-30", "subtotal": 100, "tax": 10, "total": 110
+            })
+        );
     }
 }

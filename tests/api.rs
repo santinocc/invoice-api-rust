@@ -2,6 +2,7 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
+use invoice_api_rust::cursor::{self, Cursor};
 use invoice_api_rust::http::{AppState, app};
 use sqlx::PgPool;
 use tower::ServiceExt;
@@ -33,6 +34,32 @@ async fn get_invoice(app: Router, id: &str) -> (StatusCode, serde_json::Value) {
     let status = response.status();
     let bytes = response.into_body().collect().await.unwrap().to_bytes();
     (status, serde_json::from_slice(&bytes).unwrap())
+}
+
+async fn list(app: Router, query: &str) -> (StatusCode, serde_json::Value) {
+    let request = Request::builder()
+        .uri(format!("/invoices?{query}"))
+        .body(Body::empty())
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    (status, serde_json::from_slice(&bytes).unwrap())
+}
+
+fn invoice_json(vendor: &str, due_date: &str) -> String {
+    format!(
+        r#"{{"vendor":"{vendor}","issue_date":"2026-11-01","due_date":"{due_date}","items":[{{"description":"Rice","quantity":1,"unit_price":100,"tax_rate":8}}]}}"#
+    )
+}
+
+fn ids(body: &serde_json::Value) -> Vec<String> {
+    body["invoices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|invoice| invoice["id"].as_str().unwrap().to_string())
+        .collect()
 }
 
 #[sqlx::test]
@@ -100,5 +127,103 @@ async fn an_unknown_or_malformed_id_is_404(pool: PgPool) {
 
         assert_eq!(status, StatusCode::NOT_FOUND, "id: {id}");
         assert_eq!(body["error"], "invoice not found", "id: {id}");
+    }
+}
+
+#[sqlx::test]
+async fn following_next_cursor_gives_every_invoice_once_in_order(pool: PgPool) {
+    let data = [
+        ("Acme", "2026-11-30"),
+        ("Zed", "2026-11-30"),
+        ("Acme", "2026-11-30"),
+        ("Acme", "2026-12-01"),
+        ("Zed", "2026-12-02"),
+    ];
+    let mut created = Vec::new();
+    for (vendor, due_date) in data {
+        let (_, body) = post_invoice(router(pool.clone()), &invoice_json(vendor, due_date)).await;
+        created.push((
+            due_date.to_string(),
+            body["id"].as_str().unwrap().to_string(),
+        ));
+    }
+    created.sort();
+
+    let mut pages = Vec::new();
+    let mut query = String::from("limit=2");
+    for _ in 0..10 {
+        let (status, body) = list(router(pool.clone()), &query).await;
+        assert_eq!(status, StatusCode::OK);
+        pages.push(ids(&body));
+        match body["next_cursor"].as_str() {
+            Some(next) => query = format!("limit=2&cursor={next}"),
+            None => break,
+        }
+    }
+
+    let sizes: Vec<usize> = pages.iter().map(|page| page.len()).collect();
+    assert_eq!(sizes, [2, 2, 1]);
+    let seen: Vec<String> = pages.into_iter().flatten().collect();
+    let want: Vec<String> = created.into_iter().map(|(_, id)| id).collect();
+    assert_eq!(seen, want);
+}
+
+#[sqlx::test]
+async fn filters_narrow_the_list_and_no_match_is_an_empty_list(pool: PgPool) {
+    for (vendor, due_date) in [
+        ("Acme", "2026-11-30"),
+        ("Zed", "2026-11-30"),
+        ("Acme", "2026-12-05"),
+    ] {
+        post_invoice(router(pool.clone()), &invoice_json(vendor, due_date)).await;
+    }
+
+    let (_, body) = list(router(pool.clone()), "vendor=Acme&due_before=2026-12-01").await;
+
+    assert_eq!(ids(&body).len(), 1);
+    assert_eq!(body["invoices"][0]["vendor"], "Acme");
+    assert_eq!(body["invoices"][0]["due_date"], "2026-11-30");
+    assert!(body["invoices"][0].get("items").is_none());
+    assert!(body.get("next_cursor").is_none());
+
+    let (status, nothing) = list(router(pool), "vendor=Nobody").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(nothing, serde_json::json!({ "invoices": [] }));
+}
+
+#[sqlx::test]
+async fn bad_list_requests_are_400_with_the_go_messages(pool: PgPool) {
+    let someday = cursor::encode(&Cursor {
+        due_date: String::from("someday"),
+        id: String::from("inv_1"),
+    });
+    let not_a_uuid = cursor::encode(&Cursor {
+        due_date: String::from("2026-11-30"),
+        id: String::from("inv_1"),
+    });
+    let cases = [
+        (String::from("limit=abc"), "limit must be a whole number"),
+        (
+            String::from("limit=0"),
+            "invalid filter: limit must be between 1 and 100",
+        ),
+        (
+            String::from("limit=101"),
+            "invalid filter: limit must be between 1 and 100",
+        ),
+        (
+            String::from("due_before=next-week"),
+            "invalid filter: due_before must be a date like 2026-12-31",
+        ),
+        (String::from("cursor=%21%21%21"), "invalid cursor"),
+        (format!("cursor={someday}"), "invalid filter: bad cursor"),
+        (format!("cursor={not_a_uuid}"), "invalid filter: bad cursor"),
+    ];
+
+    for (query, message) in cases {
+        let (status, body) = list(router(pool.clone()), &query).await;
+
+        assert_eq!(status, StatusCode::BAD_REQUEST, "query: {query}");
+        assert_eq!(body["error"], message, "query: {query}");
     }
 }

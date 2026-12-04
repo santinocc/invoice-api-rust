@@ -1,15 +1,15 @@
 use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
-use axum::extract::{DefaultBodyLimit, Path, State};
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use sqlx::PgPool;
 
-use crate::api::{InvoiceRequest, InvoiceResponse};
+use crate::api::{InvoiceRequest, InvoiceResponse, ListQuery, ListResponse};
 use crate::error::ApiError;
 use crate::invoice::{Invoice, calculate_totals};
-use crate::store;
+use crate::store::{self, ListFilter};
 
 /// What every handler can reach: today only the database pool.
 #[derive(Clone)]
@@ -50,10 +50,23 @@ async fn get_invoice(
     )))
 }
 
+async fn list_invoices(
+    State(state): State<AppState>,
+    Query(query): Query<ListQuery>,
+) -> Result<Json<ListResponse>, ApiError> {
+    let mut filter = ListFilter::try_from(query)?;
+    let page_size = filter.limit;
+    filter.limit += 1; // one extra row tells us whether there is a next page
+    let rows = store::list_invoices(&state.pool, &filter)
+        .await
+        .map_err(ApiError::from_list)?;
+    Ok(Json(ListResponse::new(rows, page_size)))
+}
+
 pub fn app(state: AppState) -> Router {
     Router::new()
         .route("/healthz", get(healthz))
-        .route("/invoices", post(post_invoice))
+        .route("/invoices", post(post_invoice).get(list_invoices))
         .route("/invoices/{id}", get(get_invoice))
         .layer(DefaultBodyLimit::max(1 << 20))
         .with_state(state)

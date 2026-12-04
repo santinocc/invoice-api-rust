@@ -5,7 +5,7 @@ use axum::{
     response::{IntoResponse, Response},
 };
 
-use crate::{invoice::ValidationError, store::StoreError};
+use crate::{api::ListQueryError, invoice::ValidationError, store::StoreError};
 
 pub enum ApiError {
     BadBody,
@@ -13,6 +13,8 @@ pub enum ApiError {
     Internal,
     NotFound,
     LoadFailed,
+    BadRequest(String),
+    ListFailed,
 }
 
 impl IntoResponse for ApiError {
@@ -34,6 +36,11 @@ impl IntoResponse for ApiError {
                 StatusCode::INTERNAL_SERVER_ERROR,
                 String::from("could not load the invoice"),
             ),
+            ApiError::BadRequest(message) => (StatusCode::BAD_REQUEST, message),
+            ApiError::ListFailed => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                String::from("could not list invoices"),
+            ),
         };
         (status, Json(serde_json::json!({ "error": message}))).into_response()
     }
@@ -48,6 +55,26 @@ impl ApiError {
                 ApiError::LoadFailed
             }
         }
+    }
+}
+
+impl ApiError {
+    /// The error of a failed list: a cursor Postgres cannot read is the client's mistake (400),
+    /// anything else is ours (500).
+    pub fn from_list(error: StoreError) -> ApiError {
+        match error {
+            StoreError::BadCursor => ApiError::BadRequest(ListQueryError::BadCursor.to_string()),
+            other => {
+                eprintln!("{other}"); // the real cause goes to the log, never to the client
+                ApiError::ListFailed
+            }
+        }
+    }
+}
+
+impl From<ListQueryError> for ApiError {
+    fn from(error: ListQueryError) -> ApiError {
+        ApiError::BadRequest(error.to_string())
     }
 }
 
@@ -135,6 +162,39 @@ mod tests {
         assert_eq!(
             body,
             serde_json::json!({ "error": "could not load the invoice"})
+        );
+    }
+
+    #[tokio::test]
+    async fn a_bad_list_query_is_400_with_its_own_message() {
+        let (status, body) = parts(ApiError::from(ListQueryError::LimitNotANumber)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            body,
+            serde_json::json!({ "error": "limit must be a whole number"})
+        );
+    }
+
+    #[tokio::test]
+    async fn a_cursor_postgres_cannot_read_is_400() {
+        let (status, body) = parts(ApiError::from_list(StoreError::BadCursor)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            body,
+            serde_json::json!({ "error": "invalid filter: bad cursor"})
+        );
+    }
+
+    #[tokio::test]
+    async fn a_list_failure_is_500() {
+        let (status, body) = parts(ApiError::from_list(StoreError::Database(
+            sqlx::Error::PoolTimedOut,
+        )))
+        .await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(
+            body,
+            serde_json::json!({ "error": "could not list invoices"})
         );
     }
 }
