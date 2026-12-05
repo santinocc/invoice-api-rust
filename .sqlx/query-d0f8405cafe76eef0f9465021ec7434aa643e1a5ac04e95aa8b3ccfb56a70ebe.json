@@ -1,0 +1,64 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT description, quantity, unit_price, tax_rate\n         FROM invoice_items\n         WHERE invoice_id = $1::text::uuid\n         ORDER BY position",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "description",
+        "type_info": "Text",
+        "origin": {
+          "Table": {
+            "table": "invoice_items",
+            "name": "description"
+          }
+        }
+      },
+      {
+        "ordinal": 1,
+        "name": "quantity",
+        "type_info": "Int4",
+        "origin": {
+          "Table": {
+            "table": "invoice_items",
+            "name": "quantity"
+          }
+        }
+      },
+      {
+        "ordinal": 2,
+        "name": "unit_price",
+        "type_info": "Int8",
+        "origin": {
+          "Table": {
+            "table": "invoice_items",
+            "name": "unit_price"
+          }
+        }
+      },
+      {
+        "ordinal": 3,
+        "name": "tax_rate",
+        "type_info": "Int2",
+        "origin": {
+          "Table": {
+            "table": "invoice_items",
+            "name": "tax_rate"
+          }
+        }
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "d0f8405cafe76eef0f9465021ec7434aa643e1a5ac04e95aa8b3ccfb56a70ebe"
+}

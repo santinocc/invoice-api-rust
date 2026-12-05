@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO invoices (vendor, issue_date, due_date, subtotal, tax, total)\n            VALUES ($1, $2::text::date, $3::text::date, $4, $5, $6)\n            RETURNING id::text AS \"id!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Text",
+        "origin": "Expression"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Text",
+        "Text",
+        "Int8",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "3e6f1bb93ad6ce95b4334c9acd6db62f56faf22d6691bf667a2db055976519e8"
+}

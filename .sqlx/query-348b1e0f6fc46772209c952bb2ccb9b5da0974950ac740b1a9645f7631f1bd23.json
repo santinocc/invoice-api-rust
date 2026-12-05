@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO invoice_items (invoice_id, position, description, quantity, unit_price, tax_rate)\n             VALUES ($1::text::uuid, $2, $3, $4, $5, $6::bigint::smallint)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Int4",
+        "Text",
+        "Int4",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "348b1e0f6fc46772209c952bb2ccb9b5da0974950ac740b1a9645f7631f1bd23"
+}
