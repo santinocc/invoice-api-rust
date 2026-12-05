@@ -47,6 +47,18 @@ async fn list(app: Router, query: &str) -> (StatusCode, serde_json::Value) {
     (status, serde_json::from_slice(&bytes).unwrap())
 }
 
+async fn reconcile(app: Router, body: &str) -> (StatusCode, serde_json::Value) {
+    let request = Request::builder()
+        .method("POST")
+        .uri("/reconcile")
+        .body(Body::from(body.to_owned()))
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    (status, serde_json::from_slice(&bytes).unwrap())
+}
+
 fn invoice_json(vendor: &str, due_date: &str) -> String {
     format!(
         r#"{{"vendor":"{vendor}","issue_date":"2026-11-01","due_date":"{due_date}","items":[{{"description":"Rice","quantity":1,"unit_price":100,"tax_rate":8}}]}}"#
@@ -225,5 +237,87 @@ async fn bad_list_requests_are_400_with_the_go_messages(pool: PgPool) {
 
         assert_eq!(status, StatusCode::BAD_REQUEST, "query: {query}");
         assert_eq!(body["error"], message, "query: {query}");
+    }
+}
+
+#[sqlx::test]
+async fn reconcile_matches_flags_and_leaves_unmatched(pool: PgPool) {
+    // VALID_BODY totals 2266; two invoices of 108 (Acme due first, then Zed) are a tie unless the payer decides
+    let (_, big) = post_invoice(router(pool.clone()), VALID_BODY).await;
+    let (_, acme) = post_invoice(router(pool.clone()), &invoice_json("Acme", "2026-11-29")).await;
+    let (_, zed) = post_invoice(router(pool.clone()), &invoice_json("Zed", "2026-11-30")).await;
+    let (big, acme, zed) = (&big["id"], &acme["id"], &zed["id"]);
+    let body = r#"{"transactions":[
+        {"id":"tx_1","date":"2026-11-28","amount":2266,"payer":"Example Supplies"},
+        {"id":"tx_2","date":"2026-11-28","amount":108,"payer":"Acme"},
+        {"id":"tx_3","date":"2026-11-28","amount":108,"payer":"Nobody"},
+        {"id":"tx_4","date":"2026-11-28","amount":999,"payer":"Nobody"}
+    ]}"#;
+
+    let (status, answer) = reconcile(router(pool), body).await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        answer,
+        serde_json::json!({
+            "matched": [
+                { "transaction_id": "tx_1", "invoice_id": big },
+                { "transaction_id": "tx_2", "invoice_id": acme }
+            ],
+            "ambiguous": [
+                { "transaction_id": "tx_3", "invoice_ids": [acme, zed] }
+            ],
+            "unmatched": ["tx_4"]
+        })
+    );
+}
+
+#[sqlx::test]
+async fn reconcile_with_no_invoices_leaves_everything_unmatched(pool: PgPool) {
+    let body = r#"{"transactions":[{"id":"tx_1","date":"2026-11-28","amount":500,"payer":"X"}]}"#;
+
+    let (status, answer) = reconcile(router(pool), body).await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        answer,
+        serde_json::json!({ "matched": [], "ambiguous": [], "unmatched": ["tx_1"] })
+    );
+}
+
+#[sqlx::test]
+async fn bad_reconcile_requests_are_400_with_the_go_messages(pool: PgPool) {
+    let wrong_body = "request body must be JSON with a transactions list";
+    let wrong_count = "send between 1 and 1000 transactions";
+    let cases = [
+        ("nope", wrong_body),
+        (r#"{"transactions":[],"extra":1}"#, wrong_body),
+        (r#"{"transactions":[{"id":"a","extra":1}]}"#, wrong_body),
+        (r#"{"transactions":[{"id":"a","amount":1.5}]}"#, wrong_body),
+        (r#"{"transactions":[]}"#, wrong_count),
+        ("{}", wrong_count),
+        (
+            r#"{"transactions":[{"date":"2026-11-28","amount":1}]}"#,
+            "transaction 0: id is required",
+        ),
+        (
+            r#"{"transactions":[{"id":"tx_1","date":"2026-11-28","amount":0}]}"#,
+            "transaction 0: amount must be above 0",
+        ),
+        (
+            r#"{"transactions":[{"id":"tx_1","date":"2026-11-28","amount":1},{"id":"tx_1","date":"2026-11-28","amount":2}]}"#,
+            "transaction 1: duplicate id \"tx_1\"",
+        ),
+        (
+            r#"{"transactions":[{"id":"tx_1","date":"yesterday","amount":1}]}"#,
+            "transaction 0: date must look like 2026-11-28",
+        ),
+    ];
+
+    for (body, message) in cases {
+        let (status, answer) = reconcile(router(pool.clone()), body).await;
+
+        assert_eq!(status, StatusCode::BAD_REQUEST, "body: {body}");
+        assert_eq!(answer["error"], message, "body: {body}");
     }
 }

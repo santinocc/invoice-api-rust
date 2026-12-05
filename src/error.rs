@@ -5,7 +5,9 @@ use axum::{
     response::{IntoResponse, Response},
 };
 
-use crate::{api::ListQueryError, invoice::ValidationError, store::StoreError};
+use crate::{
+    api::ListQueryError, invoice::ValidationError, reconcile::TransactionError, store::StoreError,
+};
 
 pub enum ApiError {
     BadBody,
@@ -15,6 +17,8 @@ pub enum ApiError {
     LoadFailed,
     BadRequest(String),
     ListFailed,
+    BadReconcileBody,
+    InvoicesFailed,
 }
 
 impl IntoResponse for ApiError {
@@ -40,6 +44,14 @@ impl IntoResponse for ApiError {
             ApiError::ListFailed => (
                 StatusCode::INTERNAL_SERVER_ERROR,
                 String::from("could not list invoices"),
+            ),
+            ApiError::BadReconcileBody => (
+                StatusCode::BAD_REQUEST,
+                String::from("request body must be JSON with a transactions list"),
+            ),
+            ApiError::InvoicesFailed => (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                String::from("could not load invoices"),
             ),
         };
         (status, Json(serde_json::json!({ "error": message}))).into_response()
@@ -69,6 +81,20 @@ impl ApiError {
                 ApiError::ListFailed
             }
         }
+    }
+}
+
+impl From<TransactionError> for ApiError {
+    fn from(error: TransactionError) -> ApiError {
+        ApiError::BadRequest(error.to_string())
+    }
+}
+
+impl ApiError {
+    /// The error of a failed read of the invoices for a reconcile: always ours (500).
+    pub fn from_invoices(error: StoreError) -> ApiError {
+        eprintln!("{error}"); // the real cause goes to the log, never to the client
+        ApiError::InvoicesFailed
     }
 }
 
@@ -195,6 +221,42 @@ mod tests {
         assert_eq!(
             body,
             serde_json::json!({ "error": "could not list invoices"})
+        );
+    }
+
+    #[tokio::test]
+    async fn a_bad_transaction_is_400_with_its_own_message() {
+        let (status, body) = parts(ApiError::from(TransactionError::AmountNotPositive {
+            index: 2,
+        }))
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            body,
+            serde_json::json!({"error": "transaction 2: amount must be above 0"})
+        );
+    }
+
+    #[tokio::test]
+    async fn a_bad_reconcile_body_is_400() {
+        let (status, body) = parts(ApiError::BadReconcileBody).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+        assert_eq!(
+            body,
+            serde_json::json!({ "error": "request body must be JSON with a transactions list"})
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_read_of_the_invoices_is_500() {
+        let (status, body) = parts(ApiError::from_invoices(StoreError::Database(
+            sqlx::Error::PoolTimedOut,
+        )))
+        .await;
+        assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
+        assert_eq!(
+            body,
+            serde_json::json!({ "error": "could not load invoices"})
         );
     }
 }

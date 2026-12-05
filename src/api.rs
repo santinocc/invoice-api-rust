@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::cursor;
 use crate::invoice::{Invoice, LineItem, TaxRate, Totals, ValidationError, parse_day};
+use crate::reconcile::{ReconcileResult, Transaction};
 use crate::store::{InvoiceRow, ListFilter};
 
 #[derive(Default, Deserialize)]
@@ -247,6 +248,79 @@ impl ListResponse {
         ListResponse {
             invoices: rows.into_iter().map(InvoiceSummaryResponse::from).collect(),
             next_cursor,
+        }
+    }
+}
+
+/// One bank transaction in the request. A field that is missing reads as empty or 0,
+/// so the validation answers with its own message, as in Go.
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct TransactionRequest {
+    id: String,
+    date: String,
+    amount: i64,
+    payer: String,
+}
+
+impl From<TransactionRequest> for Transaction {
+    fn from(request: TransactionRequest) -> Transaction {
+        Transaction {
+            id: request.id,
+            date: request.date,
+            amount: request.amount,
+            payer: request.payer,
+        }
+    }
+}
+
+/// The body of POST /reconcile.
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+pub struct ReconcileRequest {
+    pub transactions: Vec<TransactionRequest>,
+}
+
+#[derive(Serialize)]
+pub struct MatchResponse {
+    pub transaction_id: String,
+    pub invoice_id: String,
+}
+
+#[derive(Serialize)]
+pub struct AmbiguityResponse {
+    pub transaction_id: String,
+    pub invoice_ids: Vec<String>,
+}
+
+/// The answer of POST /reconcile. Empty lists are `[]`, never null.
+#[derive(Serialize)]
+pub struct ReconcileResponse {
+    pub matched: Vec<MatchResponse>,
+    pub ambiguous: Vec<AmbiguityResponse>,
+    pub unmatched: Vec<String>,
+}
+
+impl From<ReconcileResult> for ReconcileResponse {
+    fn from(result: ReconcileResult) -> ReconcileResponse {
+        ReconcileResponse {
+            matched: result
+                .matched
+                .into_iter()
+                .map(|m| MatchResponse {
+                    transaction_id: m.transaction_id,
+                    invoice_id: m.invoice_id,
+                })
+                .collect(),
+            ambiguous: result
+                .ambiguous
+                .into_iter()
+                .map(|a| AmbiguityResponse {
+                    transaction_id: a.transaction_id,
+                    invoice_ids: a.invoice_ids,
+                })
+                .collect(),
+            unmatched: result.unmatched,
         }
     }
 }
@@ -534,6 +608,82 @@ mod tests {
             serde_json::json!({
                 "id": "a", "vendor": "Acme", "issue_date": "2026-11-01",
                 "due_date": "2026-11-30", "subtotal": 100, "tax": 10, "total": 110
+            })
+        );
+    }
+
+    #[test]
+    fn a_transaction_with_missing_fields_reads_as_empty() {
+        let request: ReconcileRequest =
+            serde_json::from_str(r#"{"transactions":[{"id":"tx_1"}]}"#).unwrap();
+
+        let transaction = Transaction::from(request.transactions.into_iter().next().unwrap());
+
+        assert_eq!(transaction.id, "tx_1");
+        assert_eq!(transaction.date, "");
+        assert_eq!(transaction.amount, 0);
+        assert_eq!(transaction.payer, "");
+    }
+
+    #[test]
+    fn a_missing_transactions_list_reads_as_empty() {
+        let request: ReconcileRequest = serde_json::from_str("{}").unwrap();
+
+        assert!(request.transactions.is_empty());
+    }
+
+    #[test]
+    fn unknown_fields_are_refused_at_both_levels() {
+        let top = serde_json::from_str::<ReconcileRequest>(r#"{"transactions":[],"extra":1}"#);
+        let nested =
+            serde_json::from_str::<ReconcileRequest>(r#"{"transactions":[{"id":"a","extra":1}]}"#);
+
+        assert!(top.is_err());
+        assert!(nested.is_err());
+    }
+
+    #[test]
+    fn an_amount_that_is_not_a_whole_number_is_refused() {
+        let result =
+            serde_json::from_str::<ReconcileRequest>(r#"{"transactions":[{"amount":1.5}]}"#);
+
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn the_reconcile_json_has_empty_lists_not_null() {
+        let response = ReconcileResponse::from(ReconcileResult::default());
+
+        let json = serde_json::to_value(&response).unwrap();
+
+        assert_eq!(
+            json,
+            serde_json::json!({ "matched": [], "ambiguous": [], "unmatched": [] })
+        );
+    }
+
+    #[test]
+    fn the_reconcile_json_uses_the_go_field_names() {
+        let result = ReconcileResult {
+            matched: vec![crate::reconcile::Match {
+                transaction_id: String::from("tx_1"),
+                invoice_id: String::from("inv_1"),
+            }],
+            ambiguous: vec![crate::reconcile::Ambiguity {
+                transaction_id: String::from("tx_2"),
+                invoice_ids: vec![String::from("inv_2"), String::from("inv_3")],
+            }],
+            unmatched: vec![String::from("tx_3")],
+        };
+
+        let json = serde_json::to_value(ReconcileResponse::from(result)).unwrap();
+
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "matched": [{ "transaction_id": "tx_1", "invoice_id": "inv_1" }],
+                "ambiguous": [{ "transaction_id": "tx_2", "invoice_ids": ["inv_2", "inv_3"] }],
+                "unmatched": ["tx_3"]
             })
         );
     }

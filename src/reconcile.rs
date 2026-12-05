@@ -160,6 +160,16 @@ pub fn validate_transactions(transactions: &[Transaction]) -> Result<(), Transac
     Ok(())
 }
 
+/// Each amount once, in the order first seen: a statement may hold hundreds of equal payments.
+pub fn distinct_amounts(transactions: &[Transaction]) -> Vec<i64> {
+    let mut seen = HashSet::new();
+    transactions
+        .iter()
+        .map(|transaction| transaction.amount)
+        .filter(|amount| seen.insert(*amount))
+        .collect()
+}
+
 // TESTS
 #[cfg(test)]
 mod tests {
@@ -355,5 +365,19 @@ mod tests {
             TransactionError::InvalidDate { index: 0 }.to_string(),
             "transaction 0: date must look like 2026-11-28"
         );
+    }
+
+    #[test]
+    fn distinct_amounts_keeps_the_first_of_each_in_order() {
+        let transactions = [
+            transaction("tx_1", "A", 500),
+            transaction("tx_2", "B", 200),
+            transaction("tx_3", "C", 500),
+            transaction("tx_4", "D", 100),
+            transaction("tx_5", "E", 200),
+        ];
+
+        assert_eq!(distinct_amounts(&transactions), [500, 200, 100]);
+        assert!(distinct_amounts(&[]).is_empty());
     }
 }

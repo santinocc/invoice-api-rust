@@ -6,9 +6,12 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use sqlx::PgPool;
 
-use crate::api::{InvoiceRequest, InvoiceResponse, ListQuery, ListResponse};
+use crate::api::{
+    InvoiceRequest, InvoiceResponse, ListQuery, ListResponse, ReconcileRequest, ReconcileResponse,
+};
 use crate::error::ApiError;
 use crate::invoice::{Invoice, calculate_totals};
+use crate::reconcile::{Transaction, distinct_amounts, suggest, validate_transactions};
 use crate::store::{self, ListFilter};
 
 /// What every handler can reach: today only the database pool.
@@ -63,11 +66,35 @@ async fn list_invoices(
     Ok(Json(ListResponse::new(rows, page_size)))
 }
 
+async fn post_reconcile(
+    State(state): State<AppState>,
+    body: Result<Bytes, BytesRejection>,
+) -> Result<Json<ReconcileResponse>, ApiError> {
+    let bytes = body.map_err(|_| ApiError::BadReconcileBody)?;
+    let request: ReconcileRequest =
+        serde_json::from_slice(&bytes).map_err(|_| ApiError::BadReconcileBody)?;
+    let transactions: Vec<Transaction> = request
+        .transactions
+        .into_iter()
+        .map(Transaction::from)
+        .collect();
+    validate_transactions(&transactions)?;
+
+    let invoices = store::find_by_totals(&state.pool, &distinct_amounts(&transactions))
+        .await
+        .map_err(ApiError::from_invoices)?;
+    Ok(Json(ReconcileResponse::from(suggest(
+        &transactions,
+        &invoices,
+    ))))
+}
+
 pub fn app(state: AppState) -> Router {
     Router::new()
         .route("/healthz", get(healthz))
         .route("/invoices", post(post_invoice).get(list_invoices))
         .route("/invoices/{id}", get(get_invoice))
+        .route("/reconcile", post(post_reconcile))
         .layer(DefaultBodyLimit::max(1 << 20))
         .with_state(state)
 }
