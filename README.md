@@ -6,7 +6,7 @@ This is a learning project, built with guidance from Claude Code. The assistant 
 
 ## Status
 
-Stages 0 and 1 of 8 are finished. This list shows only what is actually done.
+Stages 0, 1 and 2 of 8 are finished. This list shows only what is actually done.
 
 - [x] A Cargo project with the compiler pinned (Rust 1.99.0), and CI that runs `cargo fmt --check`, `cargo clippy` and `cargo test`
 - [x] A local environment in Docker Compose: PostgreSQL, Redis and Jaeger (a trace viewer)
@@ -17,10 +17,11 @@ Stages 0 and 1 of 8 are finished. This list shows only what is actually done.
   - strict `YYYY-MM-DD` dates, using the `time` crate
   - reconcile: matching bank transactions to invoices by amount, then by vendor, with two passes so a double claim is ambiguous
   - validation of the reconcile request (1 to 1000 transactions, unique ids, positive amounts, valid dates)
+- [x] Stage 2, the HTTP API (Axum) on PostgreSQL (SQLx), with the same endpoints and the same error messages as the Go service (see the table below)
+- [x] 102 tests: 82 unit tests, 10 API tests (the whole app, with a real database) and 10 store tests. Each database test creates its own throwaway database. CI runs them against a PostgreSQL service.
 
 Not done yet:
 
-- [ ] Stage 2: the HTTP API (Axum) and PostgreSQL (SQLx)
 - [ ] Stage 3: a background worker and graceful shutdown (Tokio)
 - [ ] Stage 4: one gRPC endpoint (Tonic)
 - [ ] Stage 5: JWT with roles, and Redis for a cache and a rate limiter
@@ -29,6 +30,24 @@ Not done yet:
 - [ ] Stage 8: README with a diagram, a "what I learned coming from Java and Go" note, Docker image
 
 Left out on purpose: Kubernetes (I did it in another project), updating or deleting invoices (the Go service does not have them either).
+
+## Endpoints
+
+| Method and path | What it does |
+|---|---|
+| `GET /healthz` | `{"status":"ok"}` |
+| `POST /invoices` | Creates an invoice from JSON, calculates its totals, answers `201` |
+| `GET /invoices/{id}` | One invoice with its items. An unknown or malformed id is `404` |
+| `GET /invoices?vendor=&due_before=&limit=&cursor=` | A page of invoice summaries (no items), ordered by due date then id. `limit` is 1 to 100 (default 20). When there is a next page the answer holds `next_cursor`, which you pass back as `cursor` |
+| `POST /reconcile` | Suggests which invoice each bank transaction pays: `matched`, `ambiguous` and `unmatched`. It saves nothing, so repeating a request is harmless |
+
+Errors are always `{"error": "..."}`. The lists use keyset pagination (a bookmark of the last row seen instead of an offset), so a page costs the same however deep it is.
+
+### Where this service differs from the Go one
+
+- **The list query is built at runtime.** Every other query is checked against the real schema when the code compiles (SQLx `query!`). The list has optional filters, so its SQL text changes with the request and cannot be checked that way. A test covers every combination of filters instead.
+- **A bad `tax_rate` is reported first.** If an invoice has a bad tax rate and another problem, the tax rate message wins. Go reports problems in the order of its checks.
+- **A repeated query parameter** such as `?limit=1&limit=2` is a `400` with a plain-text body from Axum. Go takes the first value.
 
 ## Requirements
 
@@ -39,18 +58,42 @@ Left out on purpose: Kubernetes (I did it in another project), updating or delet
 
 ```sh
 docker compose up -d --wait
+cp .env.example .env
+set -a; source .env; set +a   # the program reads DATABASE_URL and PORT from the environment, not from the file
 cargo run
 ```
 
-The services use these local ports: PostgreSQL 5434, Redis 6380, Jaeger UI 16686 (<http://localhost:16686>), and 4317 and 4318 for traces. The PostgreSQL port differs from the Go project's (5432) so both can run together. Copy `.env.example` to `.env` for the settings.
+The program applies the database migrations when it starts. `PORT` defaults to 8080: if something else already uses it, set another one (for example `PORT=3000`).
+
+A quick try:
+
+```sh
+curl -s -X POST localhost:8080/invoices -d '{"vendor":"Example Supplies","issue_date":"2026-11-01","due_date":"2026-11-30","items":[{"description":"Rice","quantity":2,"unit_price":540,"tax_rate":8}]}'
+curl -s 'localhost:8080/invoices?limit=5'
+```
+
+The services use these local ports: PostgreSQL 5434, Redis 6380, Jaeger UI 16686 (<http://localhost:16686>), and 4317 and 4318 for traces. The PostgreSQL port differs from the Go project's (5432) so both can run together. The settings are in `.env.example`.
 
 ## Test
+
+The database tests need the PostgreSQL container from `docker compose up` and `DATABASE_URL` set as above.
 
 ```sh
 cargo fmt --check
 cargo clippy --all-targets -- -D warnings
 cargo test
 ```
+
+## Changing a query
+
+The SQL checks run at compile time against a live database. To build without one (CI does), SQLx reads the saved results in `.sqlx/`. After you change a `query!`, regenerate them with the database running and commit the result:
+
+```sh
+cargo install sqlx-cli   # once
+cargo sqlx prepare
+```
+
+With `SQLX_OFFLINE=true`, a query that changed without regenerating `.sqlx/` fails the build.
 
 ## License
 
