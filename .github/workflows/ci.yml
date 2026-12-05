@@ -7,6 +7,27 @@ on:
 jobs:
   check:
     runs-on: ubuntu-latest
+    # The tests need a real Postgres: each #[sqlx::test] makes its own throwaway database.
+    # The user is a superuser inside this throwaway container, which sqlx::test needs to create databases.
+    services:
+      postgres:
+        image: postgres:17.10-alpine
+        env:
+          POSTGRES_USER: invoice
+          POSTGRES_PASSWORD: invoice
+          POSTGRES_DB: invoice
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U invoice"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      DATABASE_URL: postgres://invoice:invoice@127.0.0.1:5432/invoice
+      # The query! macros read the checked-in .sqlx/ data instead of asking the database.
+      # If a query changes and .sqlx/ is not regenerated (cargo sqlx prepare), this build fails.
+      SQLX_OFFLINE: "true"
     steps:
       - uses: actions/checkout@v7
       # rustup reads rust-toolchain.toml and installs the pinned compiler by itself.
