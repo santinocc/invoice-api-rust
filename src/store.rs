@@ -206,6 +206,19 @@ pub async fn list_invoices(
         })
 }
 
+/// How many invoices are past their due date, and what they add up to.
+/// "Past due" is decided by the database clock (`CURRENT_DATE`).
+pub async fn overdue_totals(pool: &PgPool) -> Result<(i64, i64), StoreError> {
+    let row = sqlx::query!(
+        r#"SELECT count(*) AS "count!", COALESCE(sum(total), 0)::bigint AS "total!"
+           FROM invoices
+           WHERE due_date < CURRENT_DATE"#
+    )
+    .fetch_one(pool)
+    .await?;
+    Ok((row.count, row.total))
+}
+
 /// The invoices whose total is one of `totals`, as the reconcile step needs them:
 /// ordered by due date, then id. The whole slice travels as one array parameter.
 pub async fn find_by_totals(

@@ -1,8 +1,12 @@
 use std::env;
+use std::sync::Arc;
+use std::time::Duration;
 
 use invoice_api_rust::http::{AppState, app, serve};
+use invoice_api_rust::worker::{self, Stats};
 use sqlx::postgres::PgPoolOptions;
 use tokio::signal::{self, unix::SignalKind};
+use tokio_util::sync::CancellationToken;
 
 /// Completes when the process is asked to stop: Ctrl-C, or SIGTERM (what Docker and Kubernetes send).
 async fn shutdown_signal() {
@@ -42,14 +46,34 @@ async fn main() {
         .expect("could not bind the port");
     println!("listening on {address}");
 
-    serve(
+    // One token for the whole program: cancelling it tells the server and the worker to stop.
+    let stop = CancellationToken::new();
+    tokio::spawn({
+        let stop = stop.clone();
+        async move {
+            shutdown_signal().await;
+            stop.cancel();
+        }
+    });
+
+    let stats = Arc::new(Stats::default());
+    let worker = tokio::spawn(worker::run(
+        pool.clone(),
+        stats.clone(),
+        Duration::from_secs(30),
+        stop.clone(),
+    ));
+
+    let served = serve(
         listener,
         app(AppState { pool: pool.clone() }),
-        shutdown_signal(),
+        stop.clone().cancelled_owned(),
     )
-    .await
-    .expect("server error");
+    .await;
 
+    stop.cancel(); // also covers a server that failed on its own
+    worker.await.expect("the stats worker panicked");
     pool.close().await;
+    served.expect("server error");
     println!("stopped");
 }
