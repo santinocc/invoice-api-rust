@@ -1,6 +1,6 @@
 use invoice_api_rust::invoice::{Invoice, LineItem, TaxRate, calculate_totals};
 use invoice_api_rust::store::{
-    InvoiceRow, ListFilter, StoreError, create_invoice, get_invoice, list_invoices,
+    InvoiceRow, ListFilter, StoreError, create_invoice, find_by_totals, get_invoice, list_invoices,
 };
 use sqlx::PgPool;
 
@@ -193,4 +193,41 @@ async fn a_cursor_id_that_is_not_a_uuid_is_a_bad_cursor(pool: PgPool) {
     let result = list_invoices(&pool, &filter).await;
 
     assert!(matches!(result, Err(StoreError::BadCursor)));
+}
+
+#[sqlx::test]
+async fn finds_only_the_invoices_with_one_of_the_totals(pool: PgPool) {
+    // quantity 1, 2 and 3 of a 150 pen at 10% tax give three different totals
+    let mut saved = Vec::new();
+    for (quantity, due_date) in [(1, "2026-12-03"), (2, "2026-12-01"), (3, "2026-12-02")] {
+        let mut invoice = invoice_on("Acme", due_date);
+        invoice.items = vec![item(quantity)];
+        let totals = calculate_totals(&invoice.items);
+        let id = create_invoice(&pool, &invoice, &totals).await.unwrap();
+        saved.push((id, totals.total));
+    }
+
+    // totals of the 1st and 3rd invoice, one that matches nothing, and a repeated one
+    let wanted = [saved[2].1, saved[0].1, 1, saved[0].1];
+    let found = find_by_totals(&pool, &wanted).await.unwrap();
+
+    let got: Vec<(&str, i64)> = found.iter().map(|s| (s.id.as_str(), s.total)).collect();
+    // the 3rd invoice is due first (12-02), the 1st later (12-03): due date order, not insertion order
+    assert_eq!(
+        got,
+        [
+            (saved[2].0.as_str(), saved[2].1),
+            (saved[0].0.as_str(), saved[0].1)
+        ]
+    );
+    assert!(found.iter().all(|s| s.vendor == "Acme"));
+}
+
+#[sqlx::test]
+async fn no_totals_finds_nothing(pool: PgPool) {
+    seed(&pool).await;
+
+    let found = find_by_totals(&pool, &[]).await.unwrap();
+
+    assert!(found.is_empty());
 }

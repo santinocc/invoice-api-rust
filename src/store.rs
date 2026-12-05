@@ -1,4 +1,5 @@
 use crate::invoice::{Invoice, LineItem, TaxRate, Totals};
+use crate::reconcile::InvoiceSummary;
 use sqlx::{PgPool, Postgres, QueryBuilder};
 use std::fmt;
 
@@ -203,4 +204,30 @@ pub async fn list_invoices(
             StoreError::NotFound => StoreError::BadCursor,
             other => other,
         })
+}
+
+/// The invoices whose total is one of `totals`, as the reconcile step needs them:
+/// ordered by due date, then id. The whole slice travels as one array parameter.
+pub async fn find_by_totals(
+    pool: &PgPool,
+    totals: &[i64],
+) -> Result<Vec<InvoiceSummary>, StoreError> {
+    let rows = sqlx::query!(
+        r#"SELECT id::text AS "id!", vendor, total
+           FROM invoices
+           WHERE total = ANY($1)
+           ORDER BY invoices.due_date, invoices.id"#,
+        totals,
+    )
+    .fetch_all(pool)
+    .await?;
+
+    Ok(rows
+        .into_iter()
+        .map(|row| InvoiceSummary {
+            id: row.id,
+            vendor: row.vendor,
+            total: row.total,
+        })
+        .collect())
 }
