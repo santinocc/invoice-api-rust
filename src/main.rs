@@ -1,7 +1,26 @@
 use std::env;
 
-use invoice_api_rust::http::{AppState, app};
+use invoice_api_rust::http::{AppState, app, serve};
 use sqlx::postgres::PgPoolOptions;
+use tokio::signal::{self, unix::SignalKind};
+
+/// Completes when the process is asked to stop: Ctrl-C, or SIGTERM (what Docker and Kubernetes send).
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        signal::ctrl_c().await.expect("could not listen for Ctrl-C");
+    };
+    let terminate = async {
+        signal::unix::signal(SignalKind::terminate())
+            .expect("could not listen for SIGTERM")
+            .recv()
+            .await;
+    };
+    tokio::select! {
+        _ = ctrl_c => {}
+        _ = terminate => {}
+    }
+    println!("shutting down: finishing the requests in flight");
+}
 
 #[tokio::main]
 async fn main() {
@@ -23,7 +42,14 @@ async fn main() {
         .expect("could not bind the port");
     println!("listening on {address}");
 
-    axum::serve(listener, app(AppState { pool }))
-        .await
-        .expect("server error");
+    serve(
+        listener,
+        app(AppState { pool: pool.clone() }),
+        shutdown_signal(),
+    )
+    .await
+    .expect("server error");
+
+    pool.close().await;
+    println!("stopped");
 }

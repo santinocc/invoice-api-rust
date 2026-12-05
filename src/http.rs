@@ -5,6 +5,7 @@ use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use sqlx::PgPool;
+use tokio::net::TcpListener;
 
 use crate::api::{
     InvoiceRequest, InvoiceResponse, ListQuery, ListResponse, ReconcileRequest, ReconcileResponse,
@@ -97,6 +98,18 @@ pub fn app(state: AppState) -> Router {
         .route("/reconcile", post(post_reconcile))
         .layer(DefaultBodyLimit::max(1 << 20))
         .with_state(state)
+}
+
+/// Serves `app` until `shutdown` completes. Then it stops taking new connections
+/// and waits for the requests already running to finish before it returns.
+pub async fn serve(
+    listener: TcpListener,
+    app: Router,
+    shutdown: impl Future<Output = ()> + Send + 'static,
+) -> std::io::Result<()> {
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown)
+        .await
 }
 
 #[cfg(test)]
