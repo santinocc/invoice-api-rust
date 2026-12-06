@@ -6,7 +6,7 @@ This is a learning project, built with guidance from Claude Code. The assistant 
 
 ## Status
 
-Stages 0 to 3 of 8 are finished. This list shows only what is actually done.
+Stages 0 to 4 of 8 are finished. This list shows only what is actually done.
 
 - [x] A Cargo project with the compiler pinned (Rust 1.99.0), and CI that runs `cargo fmt --check`, `cargo clippy` and `cargo test`
 - [x] A local environment in Docker Compose: PostgreSQL, Redis and Jaeger (a trace viewer)
@@ -24,11 +24,11 @@ Stages 0 to 3 of 8 are finished. This list shows only what is actually done.
   - `POST /invoices` tells the worker "invoice created" through a bounded channel. The handler never waits: if the channel is full the event is dropped and counted
   - a clean stop order: the server first, then the worker counts what is still queued, with a 5-second limit before the program gives up on it
   - `GET /stats` shows what the worker knows
-- [x] 119 tests: 86 unit tests, 16 API tests (the whole app, with a real database), 2 shutdown tests, 10 store tests and 5 worker tests. Each database test creates its own throwaway database. CI runs them against a PostgreSQL service.
+- [x] Stage 4, one gRPC endpoint (Tonic): `InvoiceService.GetInvoice`, the same lookup as `GET /invoices/{id}`, on its own port. The `.proto` file is compiled at build time by `protox`, a Protobuf compiler written in Rust, so `protoc` does not have to be installed. Both servers share one stop signal, and the worker still stops last.
+- [x] 129 tests: 89 unit tests, 16 API tests (the whole app, with a real database), 7 gRPC tests (the service directly, and over a real port with the generated client), 2 shutdown tests, 10 store tests and 5 worker tests. Each database test creates its own throwaway database. CI runs them against a PostgreSQL service.
 
 Not done yet:
 
-- [ ] Stage 4: one gRPC endpoint (Tonic)
 - [ ] Stage 5: JWT with roles, and Redis for a cache and a rate limiter
 - [ ] Stage 6: logs, metrics (Prometheus) and traces (OpenTelemetry, viewed in Jaeger)
 - [ ] Stage 7: the Go-vs-Rust benchmark
@@ -57,6 +57,14 @@ Errors are always `{"error": "..."}`. The lists use keyset pagination (a bookmar
 - **The worker, the events and `GET /stats` are new.** The Go service has none of them. On the request path they add one non-blocking `try_send` to `POST /invoices`. The worker's own query runs once every 30 seconds, and `STATS_INTERVAL_SECS` changes that.
 - **Unix only.** `main.rs` listens for SIGTERM, which exists only on Unix (Linux and macOS), so the program does not build on Windows. The library and the tests do not depend on it.
 
+### gRPC
+
+| Call | What it does |
+|---|---|
+| `invoice.v1.InvoiceService/GetInvoice` | One invoice with its items by id, with the same fields as the REST answer. A missing or malformed id is `NOT_FOUND` (like the REST `404`), any other failure is `INTERNAL` |
+
+The contract is in [`proto/invoice.proto`](proto/invoice.proto). The server listens on `GRPC_PORT` (default 50051), without TLS. The Go service has no gRPC, so the Go-vs-Rust benchmark compares HTTP with HTTP only. To try it by hand you need a gRPC client such as `grpcurl`; the tests use the generated Rust client.
+
 ## Requirements
 
 - Docker with Docker Compose
@@ -73,7 +81,9 @@ cargo run
 
 The program applies the database migrations when it starts. `PORT` defaults to 8080: if something else already uses it, set another one (for example `PORT=3000`). `STATS_INTERVAL_SECS` (default 30) sets how often the worker refreshes. It must be a whole number of 1 or more, otherwise the program refuses to start.
 
-To stop it, press Ctrl-C or send SIGTERM: it finishes the requests in flight, then stops the worker, then exits.
+`GRPC_PORT` (default 50051) is the gRPC port.
+
+To stop it, press Ctrl-C or send SIGTERM: both servers finish the requests in flight, then the worker stops, then the program exits.
 
 A quick try:
 
