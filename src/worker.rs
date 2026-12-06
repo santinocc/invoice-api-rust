@@ -69,6 +69,23 @@ pub struct Events {
     stats: Arc<Stats>,
 }
 
+/// How often the worker refreshes when `STATS_INTERVAL_SECS` is not set.
+const DEFAULT_INTERVAL_SECS: u64 = 30;
+
+/// Reads the value of `STATS_INTERVAL_SECS` (`None` = not set).
+/// Zero is refused: a timer with a zero period panics.
+pub fn interval_from(value: Option<&str>) -> Result<Duration, String> {
+    let Some(text) = value else {
+        return Ok(Duration::from_secs(DEFAULT_INTERVAL_SECS));
+    };
+    match text.parse::<u64>() {
+        Ok(seconds) if seconds >= 1 => Ok(Duration::from_secs(seconds)),
+        _ => Err(String::from(
+            "STATS_INTERVAL_SECS must be a whole number of seconds, 1 or more",
+        )),
+    }
+}
+
 impl Events {
     /// A bounded channel for at most `capacity` events waiting for the worker.
     pub fn channel(stats: Arc<Stats>, capacity: usize) -> (Events, mpsc::Receiver<Event>) {
@@ -102,6 +119,11 @@ pub async fn run(
             Some(event) = events.recv() => stats.record(event),
         }
     }
+    // Told to stop: the server is gone, so nothing new can arrive. Take what is still queued.
+    events.close();
+    while let Some(event) = events.recv().await {
+        stats.record(event);
+    }
     println!("stats worker: stopped");
 }
 
@@ -121,5 +143,28 @@ async fn refresh(pool: &PgPool, stats: &Stats) {
         }
         // Keep the last good snapshot and try again at the next tick.
         Err(error) => eprintln!("stats worker: {error}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn it_refreshes_every_30_seconds_unless_told_otherwise() {
+        assert_eq!(interval_from(None), Ok(Duration::from_secs(30)));
+    }
+
+    #[test]
+    fn it_reads_a_whole_number_of_seconds() {
+        assert_eq!(interval_from(Some("5")), Ok(Duration::from_secs(5)));
+        assert_eq!(interval_from(Some("1")), Ok(Duration::from_secs(1)));
+    }
+
+    #[test]
+    fn it_refuses_zero_and_anything_that_is_not_a_whole_number() {
+        for text in ["0", "", "abc", "1.5", "-3", " 7"] {
+            assert!(interval_from(Some(text)).is_err(), "accepted {text:?}");
+        }
     }
 }

@@ -6,6 +6,7 @@ use invoice_api_rust::http::{AppState, app, serve};
 use invoice_api_rust::worker::{self, Events, Stats};
 use sqlx::postgres::PgPoolOptions;
 use tokio::signal::{self, unix::SignalKind};
+use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 
 /// Completes when the process is asked to stop: Ctrl-C, or SIGTERM (what Docker and Kubernetes send).
@@ -28,6 +29,8 @@ async fn shutdown_signal() {
 
 #[tokio::main]
 async fn main() {
+    let every = worker::interval_from(env::var("STATS_INTERVAL_SECS").ok().as_deref())
+        .unwrap_or_else(|message| panic!("{message}"));
     let database_url = env::var("DATABASE_URL").expect("DATABASE_URL must be set");
     let pool = PgPoolOptions::new()
         .max_connections(10)
@@ -46,24 +49,16 @@ async fn main() {
         .expect("could not bind the port");
     println!("listening on {address}");
 
-    // One token for the whole program: cancelling it tells the server and the worker to stop.
-    let stop = CancellationToken::new();
-    tokio::spawn({
-        let stop = stop.clone();
-        async move {
-            shutdown_signal().await;
-            stop.cancel();
-        }
-    });
-
     let stats = Arc::new(Stats::default());
     let (events, receiver) = Events::channel(stats.clone(), 1024);
-    let worker = tokio::spawn(worker::run(
+    // The worker has its own token: it is cancelled only after the server has stopped.
+    let stop_worker = CancellationToken::new();
+    let mut worker = tokio::spawn(worker::run(
         pool.clone(),
         stats.clone(),
         receiver,
-        Duration::from_secs(30),
-        stop.clone(),
+        every,
+        stop_worker.clone(),
     ));
 
     let served = serve(
@@ -71,13 +66,21 @@ async fn main() {
         app(AppState {
             pool: pool.clone(),
             events,
+            stats,
         }),
-        stop.clone().cancelled_owned(),
+        shutdown_signal(),
     )
     .await;
 
-    stop.cancel(); // also covers a server that failed on its own
-    worker.await.expect("the stats worker panicked");
+    // The server is done, so no request can send another event. Now the worker may finish.
+    stop_worker.cancel();
+    match timeout(Duration::from_secs(5), &mut worker).await {
+        Ok(joined) => joined.expect("the stats worker panicked"),
+        Err(_) => {
+            eprintln!("the stats worker did not stop within 5 seconds: giving up on it");
+            worker.abort();
+        }
+    }
     pool.close().await;
     served.expect("server error");
     println!("stopped");

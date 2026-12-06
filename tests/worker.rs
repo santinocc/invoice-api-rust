@@ -138,3 +138,27 @@ async fn it_counts_the_invoices_created_since_it_started(pool: PgPool) {
     stop.cancel();
     stopped_within_a_second(worker).await;
 }
+
+#[sqlx::test]
+async fn it_counts_the_events_still_queued_when_it_is_told_to_stop(pool: PgPool) {
+    let stats = Arc::new(Stats::default());
+    let (events, receiver) = Events::channel(stats.clone(), 64);
+    for _ in 0..50 {
+        events.invoice_created();
+    }
+    // Already told to stop before it even starts: all it can do is take what is queued.
+    let stop = CancellationToken::new();
+    stop.cancel();
+
+    let worker = tokio::spawn(run(
+        pool,
+        stats.clone(),
+        receiver,
+        Duration::from_secs(3600),
+        stop,
+    ));
+    stopped_within_a_second(worker).await;
+
+    assert_eq!(stats.created_since_start(), 50);
+    assert_eq!(stats.events_dropped(), 0);
+}

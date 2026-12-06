@@ -7,8 +7,9 @@ use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
 use invoice_api_rust::cursor::{self, Cursor};
 use invoice_api_rust::http::{AppState, app};
-use invoice_api_rust::worker::{Event, Events, Stats};
+use invoice_api_rust::worker::{Event, Events, Stats, run};
 use sqlx::PgPool;
+use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 
 const VALID_BODY: &str = r#"{"vendor":"Example Supplies","issue_date":"2026-11-01","due_date":"2026-11-30","items":[{"description":"Rice","quantity":2,"unit_price":540,"tax_rate":8},{"description":"Paper","quantity":1,"unit_price":1000,"tax_rate":10}]}"#;
@@ -25,7 +26,15 @@ fn router_with_events(
 ) -> (Router, tokio::sync::mpsc::Receiver<Event>, Arc<Stats>) {
     let stats = Arc::new(Stats::default());
     let (events, receiver) = Events::channel(stats.clone(), capacity);
-    (app(AppState { pool, events }), receiver, stats)
+    (
+        app(AppState {
+            pool,
+            events,
+            stats: stats.clone(),
+        }),
+        receiver,
+        stats,
+    )
 }
 
 async fn post_invoice(app: Router, body: &str) -> (StatusCode, serde_json::Value) {
@@ -376,4 +385,77 @@ async fn a_full_channel_never_slows_a_request_and_the_drops_are_counted(pool: Pg
     assert_eq!(stats.events_dropped(), 2);
     assert_eq!(receiver.try_recv(), Ok(Event::InvoiceCreated));
     assert!(receiver.try_recv().is_err());
+}
+
+async fn get_stats(app: Router) -> (StatusCode, serde_json::Value) {
+    let request = Request::builder()
+        .uri("/stats")
+        .body(Body::empty())
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = response.into_body().collect().await.unwrap().to_bytes();
+    (status, serde_json::from_slice(&bytes).unwrap())
+}
+
+#[sqlx::test]
+async fn stats_start_at_zero(pool: PgPool) {
+    let (app, _receiver, _stats) = router_with_events(pool, 8);
+
+    let (status, body) = get_stats(app).await;
+
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        body,
+        serde_json::json!({
+            "overdue_count": 0,
+            "overdue_total": 0,
+            "invoices_created_since_start": 0,
+            "events_dropped": 0
+        })
+    );
+}
+
+#[sqlx::test]
+async fn stats_report_the_dropped_events(pool: PgPool) {
+    // Room for one event and nobody reading: the second one is dropped.
+    let (app, _receiver, _stats) = router_with_events(pool, 1);
+    post_invoice(app.clone(), VALID_BODY).await;
+    post_invoice(app.clone(), VALID_BODY).await;
+
+    let (_, body) = get_stats(app).await;
+
+    assert_eq!(body["events_dropped"], 1);
+}
+
+#[sqlx::test]
+async fn stats_follow_a_real_worker(pool: PgPool) {
+    let (app, receiver, stats) = router_with_events(pool.clone(), 8);
+    let stop = CancellationToken::new();
+    let worker = tokio::spawn(run(
+        pool,
+        stats,
+        receiver,
+        Duration::from_millis(20),
+        stop.clone(),
+    ));
+    // VALID_BODY is due on 2026-11-30: past due by now.
+    let (_, created) = post_invoice(app.clone(), VALID_BODY).await;
+
+    let seen = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let (_, body) = get_stats(app.clone()).await;
+            if body["overdue_count"] == 1 && body["invoices_created_since_start"] == 1 {
+                return body;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("the stats never showed the new invoice");
+
+    assert_eq!(seen["overdue_total"], created["total"]);
+    assert_eq!(seen["events_dropped"], 0);
+    stop.cancel();
+    worker.await.unwrap();
 }

@@ -5,26 +5,34 @@ use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use sqlx::PgPool;
+use std::sync::Arc;
 use tokio::net::TcpListener;
 
 use crate::api::{
     InvoiceRequest, InvoiceResponse, ListQuery, ListResponse, ReconcileRequest, ReconcileResponse,
+    StatsResponse,
 };
 use crate::error::ApiError;
 use crate::invoice::{Invoice, calculate_totals};
 use crate::reconcile::{Transaction, distinct_amounts, suggest, validate_transactions};
 use crate::store::{self, ListFilter};
-use crate::worker::Events;
+use crate::worker::{Events, Stats};
 
-/// What every handler can reach: the database pool and the way to tell the worker.
+/// What every handler can reach: the database pool, the way to tell the worker,
+/// and what the worker knows.
 #[derive(Clone)]
 pub struct AppState {
     pub pool: PgPool,
     pub events: Events,
+    pub stats: Arc<Stats>,
 }
 
 async fn healthz() -> Json<serde_json::Value> {
     Json(serde_json::json!({ "status": "ok" }))
+}
+
+async fn get_stats(State(state): State<AppState>) -> Json<StatsResponse> {
+    Json(StatsResponse::from(&*state.stats))
 }
 
 async fn post_invoice(
@@ -96,6 +104,7 @@ async fn post_reconcile(
 pub fn app(state: AppState) -> Router {
     Router::new()
         .route("/healthz", get(healthz))
+        .route("/stats", get(get_stats))
         .route("/invoices", post(post_invoice).get(list_invoices))
         .route("/invoices/{id}", get(get_invoice))
         .route("/reconcile", post(post_reconcile))
@@ -118,18 +127,21 @@ pub async fn serve(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::worker::Stats;
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
     use http_body_util::BodyExt;
-    use std::sync::Arc;
     use tower::ServiceExt;
 
     /// An app whose pool never connects until a query runs, so these tests need no database.
     fn test_app() -> Router {
         let pool = PgPool::connect_lazy("postgres://nobody@127.0.0.1:1/none").unwrap();
-        let (events, _receiver) = Events::channel(Arc::new(Stats::default()), 8);
-        app(AppState { pool, events })
+        let stats = Arc::new(Stats::default());
+        let (events, _receiver) = Events::channel(stats.clone(), 8);
+        app(AppState {
+            pool,
+            events,
+            stats,
+        })
     }
 
     #[tokio::test]

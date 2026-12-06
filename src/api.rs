@@ -6,6 +6,7 @@ use crate::cursor;
 use crate::invoice::{Invoice, LineItem, TaxRate, Totals, ValidationError, parse_day};
 use crate::reconcile::{ReconcileResult, Transaction};
 use crate::store::{InvoiceRow, ListFilter};
+use crate::worker::Stats;
 
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -248,6 +249,27 @@ impl ListResponse {
         ListResponse {
             invoices: rows.into_iter().map(InvoiceSummaryResponse::from).collect(),
             next_cursor,
+        }
+    }
+}
+
+/// The body of GET /stats.
+#[derive(Serialize)]
+pub struct StatsResponse {
+    pub overdue_count: i64,
+    pub overdue_total: i64,
+    pub invoices_created_since_start: u64,
+    pub events_dropped: u64,
+}
+
+impl From<&Stats> for StatsResponse {
+    fn from(stats: &Stats) -> StatsResponse {
+        let snapshot = stats.get();
+        StatsResponse {
+            overdue_count: snapshot.overdue_count,
+            overdue_total: snapshot.overdue_total,
+            invoices_created_since_start: stats.created_since_start(),
+            events_dropped: stats.events_dropped(),
         }
     }
 }
@@ -684,6 +706,21 @@ mod tests {
                 "matched": [{ "transaction_id": "tx_1", "invoice_id": "inv_1" }],
                 "ambiguous": [{ "transaction_id": "tx_2", "invoice_ids": ["inv_2", "inv_3"] }],
                 "unmatched": ["tx_3"]
+            })
+        );
+    }
+
+    #[test]
+    fn the_stats_json_names_every_figure() {
+        let json = serde_json::to_value(StatsResponse::from(&Stats::default())).unwrap();
+
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "overdue_count": 0,
+                "overdue_total": 0,
+                "invoices_created_since_start": 0,
+                "events_dropped": 0
             })
         );
     }
