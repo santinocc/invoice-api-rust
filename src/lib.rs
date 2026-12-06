@@ -15,3 +15,5 @@ pub mod error;
 pub mod cursor;
 
 pub mod worker;
+
+pub mod grpc;

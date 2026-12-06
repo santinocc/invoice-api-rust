@@ -16,6 +16,13 @@ sqlx = { version = "=0.9.0", default-features = false, features = ["runtime-toki
 time = { version = "=0.3.55", features = ["parsing", "macros"] }
 tokio = { version = "=1.54.1", features = ["macros", "rt-multi-thread", "net", "signal", "sync", "time"] }
 tokio-util = "=0.7.20"
+tonic = "=0.14.9"
+tonic-prost = "=0.14.9"
+prost = "=0.14.6"
+
+[build-dependencies]
+protox = "=0.10.0"
+tonic-prost-build = "=0.14.9"
 
 [dev-dependencies]
 http-body-util = "=0.1.5"

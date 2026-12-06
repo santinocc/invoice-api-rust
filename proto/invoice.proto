@@ -1,0 +1,32 @@
+syntax = "proto3";
+
+package invoice.v1;
+
+// The same invoice the REST endpoint GET /invoices/{id} returns.
+service InvoiceService {
+  rpc GetInvoice(GetInvoiceRequest) returns (Invoice);
+}
+
+message GetInvoiceRequest {
+  string id = 1;
+}
+
+message LineItem {
+  string description = 1;
+  int32 quantity = 2;
+  int64 unit_price = 3;
+  // 8 or 10, as in the REST API.
+  int64 tax_rate = 4;
+}
+
+message Invoice {
+  string id = 1;
+  string vendor = 2;
+  // YYYY-MM-DD, as in the REST API.
+  string issue_date = 3;
+  string due_date = 4;
+  repeated LineItem items = 5;
+  int64 subtotal = 6;
+  int64 tax = 7;
+  int64 total = 8;
+}
