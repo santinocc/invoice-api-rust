@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use invoice_api_rust::http::{AppState, app, serve};
-use invoice_api_rust::worker::{self, Stats};
+use invoice_api_rust::worker::{self, Events, Stats};
 use sqlx::postgres::PgPoolOptions;
 use tokio::signal::{self, unix::SignalKind};
 use tokio_util::sync::CancellationToken;
@@ -57,16 +57,21 @@ async fn main() {
     });
 
     let stats = Arc::new(Stats::default());
+    let (events, receiver) = Events::channel(stats.clone(), 1024);
     let worker = tokio::spawn(worker::run(
         pool.clone(),
         stats.clone(),
+        receiver,
         Duration::from_secs(30),
         stop.clone(),
     ));
 
     let served = serve(
         listener,
-        app(AppState { pool: pool.clone() }),
+        app(AppState {
+            pool: pool.clone(),
+            events,
+        }),
         stop.clone().cancelled_owned(),
     )
     .await;

@@ -14,11 +14,13 @@ use crate::error::ApiError;
 use crate::invoice::{Invoice, calculate_totals};
 use crate::reconcile::{Transaction, distinct_amounts, suggest, validate_transactions};
 use crate::store::{self, ListFilter};
+use crate::worker::Events;
 
-/// What every handler can reach: today only the database pool.
+/// What every handler can reach: the database pool and the way to tell the worker.
 #[derive(Clone)]
 pub struct AppState {
     pub pool: PgPool,
+    pub events: Events,
 }
 
 async fn healthz() -> Json<serde_json::Value> {
@@ -34,6 +36,7 @@ async fn post_invoice(
     invoice.validate()?;
     let totals = calculate_totals(&invoice.items);
     let id = store::create_invoice(&state.pool, &invoice, &totals).await?;
+    state.events.invoice_created();
     Ok((
         StatusCode::CREATED,
         Json(InvoiceResponse::new(id, &invoice, &totals)),
@@ -115,15 +118,18 @@ pub async fn serve(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::worker::Stats;
     use axum::body::Body;
     use axum::http::{Request, StatusCode};
     use http_body_util::BodyExt;
+    use std::sync::Arc;
     use tower::ServiceExt;
 
     /// An app whose pool never connects until a query runs, so these tests need no database.
     fn test_app() -> Router {
         let pool = PgPool::connect_lazy("postgres://nobody@127.0.0.1:1/none").unwrap();
-        app(AppState { pool })
+        let (events, _receiver) = Events::channel(Arc::new(Stats::default()), 8);
+        app(AppState { pool, events })
     }
 
     #[tokio::test]

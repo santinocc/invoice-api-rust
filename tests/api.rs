@@ -1,16 +1,31 @@
+use std::sync::Arc;
+use std::time::Duration;
+
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
 use invoice_api_rust::cursor::{self, Cursor};
 use invoice_api_rust::http::{AppState, app};
+use invoice_api_rust::worker::{Event, Events, Stats};
 use sqlx::PgPool;
 use tower::ServiceExt;
 
 const VALID_BODY: &str = r#"{"vendor":"Example Supplies","issue_date":"2026-11-01","due_date":"2026-11-30","items":[{"description":"Rice","quantity":2,"unit_price":540,"tax_rate":8},{"description":"Paper","quantity":1,"unit_price":1000,"tax_rate":10}]}"#;
 
 fn router(pool: PgPool) -> Router {
-    app(AppState { pool })
+    // The receiver is dropped at once, so every event sent from here on counts as dropped.
+    router_with_events(pool, 8).0
+}
+
+/// A router plus what the worker would hold: the receiving end of the channel and the stats.
+fn router_with_events(
+    pool: PgPool,
+    capacity: usize,
+) -> (Router, tokio::sync::mpsc::Receiver<Event>, Arc<Stats>) {
+    let stats = Arc::new(Stats::default());
+    let (events, receiver) = Events::channel(stats.clone(), capacity);
+    (app(AppState { pool, events }), receiver, stats)
 }
 
 async fn post_invoice(app: Router, body: &str) -> (StatusCode, serde_json::Value) {
@@ -320,4 +335,45 @@ async fn bad_reconcile_requests_are_400_with_the_go_messages(pool: PgPool) {
         assert_eq!(status, StatusCode::BAD_REQUEST, "body: {body}");
         assert_eq!(answer["error"], message, "body: {body}");
     }
+}
+
+#[sqlx::test]
+async fn a_created_invoice_tells_the_worker(pool: PgPool) {
+    let (app, mut receiver, stats) = router_with_events(pool, 8);
+
+    let (status, _) = post_invoice(app.clone(), VALID_BODY).await;
+
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(receiver.try_recv(), Ok(Event::InvoiceCreated));
+    assert_eq!(stats.events_dropped(), 0);
+}
+
+#[sqlx::test]
+async fn a_rejected_invoice_tells_the_worker_nothing(pool: PgPool) {
+    let (app, mut receiver, stats) = router_with_events(pool, 8);
+
+    let (status, _) = post_invoice(app.clone(), "{}").await;
+
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(receiver.try_recv().is_err());
+    assert_eq!(stats.events_dropped(), 0);
+}
+
+#[sqlx::test]
+async fn a_full_channel_never_slows_a_request_and_the_drops_are_counted(pool: PgPool) {
+    // Room for one event and nobody reading: the 2nd and 3rd are dropped.
+    let (app, mut receiver, stats) = router_with_events(pool, 1);
+
+    let all_created = tokio::time::timeout(Duration::from_secs(5), async {
+        for _ in 0..3 {
+            let (status, _) = post_invoice(app.clone(), VALID_BODY).await;
+            assert_eq!(status, StatusCode::CREATED);
+        }
+    })
+    .await;
+
+    assert!(all_created.is_ok(), "a request waited for the worker");
+    assert_eq!(stats.events_dropped(), 2);
+    assert_eq!(receiver.try_recv(), Ok(Event::InvoiceCreated));
+    assert!(receiver.try_recv().is_err());
 }

@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use invoice_api_rust::invoice::{Invoice, LineItem, TaxRate, calculate_totals};
 use invoice_api_rust::store::create_invoice;
-use invoice_api_rust::worker::{Snapshot, Stats, run};
+use invoice_api_rust::worker::{Events, Snapshot, Stats, run};
 use sqlx::PgPool;
 use tokio::task::JoinHandle;
 use tokio::time::{sleep, timeout};
@@ -27,11 +27,21 @@ async fn save(pool: &PgPool, due_date: &str) {
 }
 
 /// Starts the worker with a short period. Returns what the test needs to watch and stop it.
-fn start(pool: &PgPool, every: Duration) -> (Arc<Stats>, CancellationToken, JoinHandle<()>) {
+fn start(
+    pool: &PgPool,
+    every: Duration,
+) -> (Arc<Stats>, Events, CancellationToken, JoinHandle<()>) {
     let stats = Arc::new(Stats::default());
+    let (events, receiver) = Events::channel(stats.clone(), 16);
     let stop = CancellationToken::new();
-    let worker = tokio::spawn(run(pool.clone(), stats.clone(), every, stop.clone()));
-    (stats, stop, worker)
+    let worker = tokio::spawn(run(
+        pool.clone(),
+        stats.clone(),
+        receiver,
+        every,
+        stop.clone(),
+    ));
+    (stats, events, stop, worker)
 }
 
 async fn wait_for(stats: &Stats, want: Snapshot) {
@@ -61,7 +71,7 @@ async fn it_counts_only_the_invoices_past_their_due_date(pool: PgPool) {
     save(&pool, "2020-02-10").await;
     save(&pool, "2999-01-01").await;
 
-    let (stats, stop, worker) = start(&pool, Duration::from_millis(20));
+    let (stats, _events, stop, worker) = start(&pool, Duration::from_millis(20));
 
     wait_for(
         &stats,
@@ -77,7 +87,7 @@ async fn it_counts_only_the_invoices_past_their_due_date(pool: PgPool) {
 
 #[sqlx::test]
 async fn it_notices_new_invoices_on_later_ticks(pool: PgPool) {
-    let (stats, stop, worker) = start(&pool, Duration::from_millis(20));
+    let (stats, _events, stop, worker) = start(&pool, Duration::from_millis(20));
     sleep(Duration::from_millis(100)).await; // a few empty ticks first
     assert_eq!(stats.get(), Snapshot::default());
 
@@ -97,10 +107,34 @@ async fn it_notices_new_invoices_on_later_ticks(pool: PgPool) {
 
 #[sqlx::test]
 async fn it_stops_at_once_even_when_the_next_tick_is_far_away(pool: PgPool) {
-    let (_stats, stop, worker) = start(&pool, Duration::from_secs(3600));
+    let (_stats, _events, stop, worker) = start(&pool, Duration::from_secs(3600));
     sleep(Duration::from_millis(100)).await; // the first tick has run, the next is an hour away
 
     stop.cancel();
 
+    stopped_within_a_second(worker).await;
+}
+
+#[sqlx::test]
+async fn it_counts_the_invoices_created_since_it_started(pool: PgPool) {
+    let (stats, events, stop, worker) = start(&pool, Duration::from_secs(3600));
+
+    events.invoice_created();
+    events.invoice_created();
+    events.invoice_created();
+
+    let reached = timeout(Duration::from_secs(5), async {
+        while stats.created_since_start() != 3 {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await;
+    assert!(
+        reached.is_ok(),
+        "counted {} events, wanted 3",
+        stats.created_since_start()
+    );
+    assert_eq!(stats.events_dropped(), 0);
+    stop.cancel();
     stopped_within_a_second(worker).await;
 }
