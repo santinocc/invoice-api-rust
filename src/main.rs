@@ -2,6 +2,7 @@ use std::env;
 use std::sync::Arc;
 use std::time::Duration;
 
+use invoice_api_rust::grpc::{self, InvoiceGrpc};
 use invoice_api_rust::http::{AppState, app, serve};
 use invoice_api_rust::worker::{self, Events, Stats};
 use sqlx::postgres::PgPoolOptions;
@@ -49,6 +50,13 @@ async fn main() {
         .expect("could not bind the port");
     println!("listening on {address}");
 
+    let grpc_port = env::var("GRPC_PORT").unwrap_or_else(|_| String::from("50051"));
+    let grpc_address = format!("0.0.0.0:{grpc_port}");
+    let grpc_listener = tokio::net::TcpListener::bind(&grpc_address)
+        .await
+        .expect("could not bind the gRPC port");
+    println!("gRPC listening on {grpc_address}");
+
     let stats = Arc::new(Stats::default());
     let (events, receiver) = Events::channel(stats.clone(), 1024);
     // The worker has its own token: it is cancelled only after the server has stopped.
@@ -61,18 +69,43 @@ async fn main() {
         stop_worker.clone(),
     ));
 
-    let served = serve(
-        listener,
-        app(AppState {
-            pool: pool.clone(),
-            events,
-            stats,
-        }),
-        shutdown_signal(),
-    )
-    .await;
+    // The two servers share one token: when the signal comes, or when either of them
+    // ends on its own, the other one is told to stop too.
+    let stop_servers = CancellationToken::new();
+    tokio::spawn({
+        let stop = stop_servers.clone();
+        async move {
+            shutdown_signal().await;
+            stop.cancel();
+        }
+    });
+    let http = async {
+        let result = serve(
+            listener,
+            app(AppState {
+                pool: pool.clone(),
+                events,
+                stats,
+            }),
+            stop_servers.clone().cancelled_owned(),
+        )
+        .await;
+        stop_servers.cancel();
+        result
+    };
+    let grpc = async {
+        let result = grpc::serve(
+            grpc_listener,
+            InvoiceGrpc::new(pool.clone()),
+            stop_servers.clone().cancelled_owned(),
+        )
+        .await;
+        stop_servers.cancel();
+        result
+    };
+    let (served, grpc_served) = tokio::join!(http, grpc);
 
-    // The server is done, so no request can send another event. Now the worker may finish.
+    // Both servers are done, so no request can send another event. Now the worker may finish.
     stop_worker.cancel();
     match timeout(Duration::from_secs(5), &mut worker).await {
         Ok(joined) => joined.expect("the stats worker panicked"),
@@ -83,5 +116,6 @@ async fn main() {
     }
     pool.close().await;
     served.expect("server error");
+    grpc_served.expect("gRPC server error");
     println!("stopped");
 }

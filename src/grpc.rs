@@ -1,11 +1,14 @@
 //! The gRPC side of the service. The types in `proto` are generated from `proto/invoice.proto`.
 
 use sqlx::PgPool;
+use tokio::net::TcpListener;
+use tonic::transport::Server;
+use tonic::transport::server::TcpIncoming;
 use tonic::{Request, Response, Status};
 
 use crate::invoice::LineItem;
 use crate::store::{self, StoreError, StoredInvoice};
-use proto::invoice_service_server::InvoiceService;
+use proto::invoice_service_server::{InvoiceService, InvoiceServiceServer};
 
 pub mod proto {
     tonic::include_proto!("invoice.v1");
@@ -77,6 +80,19 @@ impl InvoiceService for InvoiceGrpc {
             .map_err(status_from)?;
         Ok(Response::new(proto::Invoice::from(stored)))
     }
+}
+
+/// Serves `service` until `shutdown` completes. Then it stops taking new connections
+/// and waits for the calls already running to finish before it returns.
+pub async fn serve(
+    listener: TcpListener,
+    service: InvoiceGrpc,
+    shutdown: impl Future<Output = ()>,
+) -> Result<(), tonic::transport::Error> {
+    Server::builder()
+        .add_service(InvoiceServiceServer::new(service))
+        .serve_with_incoming_shutdown(TcpIncoming::from(listener), shutdown)
+        .await
 }
 
 #[cfg(test)]
