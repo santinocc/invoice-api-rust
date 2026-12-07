@@ -31,6 +31,7 @@ fn router_with_events(
             pool,
             events,
             stats: stats.clone(),
+            tokens: None,
         }),
         receiver,
         stats,

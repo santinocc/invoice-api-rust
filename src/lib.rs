@@ -19,3 +19,5 @@ pub mod worker;
 pub mod grpc;
 
 pub mod auth;
+
+pub mod guard;

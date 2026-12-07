@@ -12,7 +12,9 @@ use crate::api::{
     InvoiceRequest, InvoiceResponse, ListQuery, ListResponse, ReconcileRequest, ReconcileResponse,
     StatsResponse,
 };
+use crate::auth::Tokens;
 use crate::error::ApiError;
+use crate::guard::{Admin, Auth, Reader, Writer};
 use crate::invoice::{Invoice, calculate_totals};
 use crate::reconcile::{Transaction, distinct_amounts, suggest, validate_transactions};
 use crate::store::{self, ListFilter};
@@ -25,17 +27,19 @@ pub struct AppState {
     pub pool: PgPool,
     pub events: Events,
     pub stats: Arc<Stats>,
+    pub tokens: Option<Tokens>,
 }
 
 async fn healthz() -> Json<serde_json::Value> {
     Json(serde_json::json!({ "status": "ok" }))
 }
 
-async fn get_stats(State(state): State<AppState>) -> Json<StatsResponse> {
+async fn get_stats(_auth: Auth<Admin>, State(state): State<AppState>) -> Json<StatsResponse> {
     Json(StatsResponse::from(&*state.stats))
 }
 
 async fn post_invoice(
+    _auth: Auth<Writer>,
     State(state): State<AppState>,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<(StatusCode, Json<InvoiceResponse>), ApiError> {
@@ -52,6 +56,7 @@ async fn post_invoice(
 }
 
 async fn get_invoice(
+    _auth: Auth<Reader>,
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<InvoiceResponse>, ApiError> {
@@ -66,6 +71,7 @@ async fn get_invoice(
 }
 
 async fn list_invoices(
+    _auth: Auth<Reader>,
     State(state): State<AppState>,
     Query(query): Query<ListQuery>,
 ) -> Result<Json<ListResponse>, ApiError> {
@@ -79,6 +85,7 @@ async fn list_invoices(
 }
 
 async fn post_reconcile(
+    _auth: Auth<Writer>,
     State(state): State<AppState>,
     body: Result<Bytes, BytesRejection>,
 ) -> Result<Json<ReconcileResponse>, ApiError> {
@@ -141,6 +148,7 @@ mod tests {
             pool,
             events,
             stats,
+            tokens: None,
         })
     }
 

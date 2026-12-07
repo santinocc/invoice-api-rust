@@ -1,7 +1,7 @@
 use axum::{
     Json,
     extract::rejection::BytesRejection,
-    http::StatusCode,
+    http::{HeaderValue, StatusCode, header::WWW_AUTHENTICATE},
     response::{IntoResponse, Response},
 };
 
@@ -19,10 +19,13 @@ pub enum ApiError {
     ListFailed,
     BadReconcileBody,
     InvoicesFailed,
+    Unauthorized(&'static str),
+    Forbidden,
 }
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
+        let unauthorized = matches!(self, ApiError::Unauthorized(_));
         let (status, message) = match self {
             ApiError::BadBody => (
                 StatusCode::BAD_REQUEST,
@@ -53,8 +56,19 @@ impl IntoResponse for ApiError {
                 StatusCode::INTERNAL_SERVER_ERROR,
                 String::from("could not load invoices"),
             ),
+            ApiError::Unauthorized(message) => (StatusCode::UNAUTHORIZED, String::from(message)),
+            ApiError::Forbidden => (
+                StatusCode::FORBIDDEN,
+                String::from("your role may not use this route"),
+            ),
         };
-        (status, Json(serde_json::json!({ "error": message}))).into_response()
+        let mut response = (status, Json(serde_json::json!({ "error": message}))).into_response();
+        if unauthorized {
+            response
+                .headers_mut()
+                .insert(WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+        }
+        response
     }
 }
 
@@ -258,5 +272,22 @@ mod tests {
             body,
             serde_json::json!({ "error": "could not load invoices"})
         );
+    }
+
+    #[tokio::test]
+    async fn an_unauthorized_error_is_401_and_names_the_scheme() {
+        let response = ApiError::Unauthorized("token expired").into_response();
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(response.headers()["www-authenticate"], "Bearer");
+        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body, serde_json::json!({ "error": "token expired"}));
+    }
+
+    #[tokio::test]
+    async fn a_forbidden_error_is_403_without_the_scheme() {
+        let response = ApiError::Forbidden.into_response();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert!(response.headers().get("www-authenticate").is_none());
     }
 }

@@ -2,6 +2,7 @@ use std::env;
 use std::sync::Arc;
 use std::time::Duration;
 
+use invoice_api_rust::auth::Tokens;
 use invoice_api_rust::grpc::{self, InvoiceGrpc};
 use invoice_api_rust::http::{AppState, app, serve};
 use invoice_api_rust::worker::{self, Events, Stats};
@@ -32,6 +33,12 @@ async fn shutdown_signal() {
 async fn main() {
     let every = worker::interval_from(env::var("STATS_INTERVAL_SECS").ok().as_deref())
         .unwrap_or_else(|message| panic!("{message}"));
+    let tokens = Tokens::from_env(env::var("JWT_SECRET").ok().as_deref())
+        .unwrap_or_else(|message| panic!("{message}"));
+    match tokens {
+        Some(_) => println!("auth: on"),
+        None => println!("auth: OFF (JWT_SECRET is not set), every route is open"),
+    }
     let database_url = env::var("DATABASE_URL").expect("DATABASE_URL must be set");
     let pool = PgPoolOptions::new()
         .max_connections(10)
@@ -86,6 +93,7 @@ async fn main() {
                 pool: pool.clone(),
                 events,
                 stats,
+                tokens,
             }),
             stop_servers.clone().cancelled_owned(),
         )
