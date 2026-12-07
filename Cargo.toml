@@ -6,6 +6,7 @@ rust-version = "1.99"
 description = "An invoice API in Rust (Axum, Tokio, SQLx), built as a learning project and benchmarked against a Go version."
 license = "MIT"
 publish = false
+default-run = "invoice-api-rust"
 
 [dependencies]
 axum = "=0.8.9"
@@ -19,6 +20,7 @@ tokio-util = "=0.7.20"
 tonic = "=0.14.9"
 tonic-prost = "=0.14.9"
 prost = "=0.14.6"
+jsonwebtoken = { version = "=12.0.0", default-features = false, features = ["rust_crypto"] }
 
 [build-dependencies]
 protox = "=0.10.0"

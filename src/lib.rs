@@ -17,3 +17,5 @@ pub mod cursor;
 pub mod worker;
 
 pub mod grpc;
+
+pub mod auth;
