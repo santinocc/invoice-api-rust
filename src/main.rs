@@ -93,7 +93,7 @@ async fn main() {
                 pool: pool.clone(),
                 events,
                 stats,
-                tokens,
+                tokens: tokens.clone(),
             }),
             stop_servers.clone().cancelled_owned(),
         )
@@ -105,6 +105,7 @@ async fn main() {
         let result = grpc::serve(
             grpc_listener,
             InvoiceGrpc::new(pool.clone()),
+            tokens.clone(),
             stop_servers.clone().cancelled_owned(),
         )
         .await;

@@ -6,7 +6,7 @@ use axum::extract::FromRequestParts;
 use axum::http::header::AUTHORIZATION;
 use axum::http::request::Parts;
 
-use crate::auth::{Claims, Role, TokenError};
+use crate::auth::{Claims, Role};
 use crate::error::ApiError;
 use crate::http::AppState;
 
@@ -46,19 +46,11 @@ impl<L: Level> FromRequestParts<AppState> for Auth<L> {
                 level: PhantomData,
             });
         };
-        let token = parts
+        let header = parts
             .headers
             .get(AUTHORIZATION)
-            .and_then(|value| value.to_str().ok())
-            .and_then(|value| value.strip_prefix("Bearer "))
-            .ok_or(ApiError::Unauthorized("missing bearer token"))?;
-        let claims = tokens.verify(token).map_err(|error| match error {
-            TokenError::Expired => ApiError::Unauthorized("token expired"),
-            TokenError::Invalid => ApiError::Unauthorized("invalid token"),
-        })?;
-        if !claims.role.allows(L::ROLE) {
-            return Err(ApiError::Forbidden);
-        }
+            .and_then(|value| value.to_str().ok());
+        let claims = tokens.check(header, L::ROLE).map_err(ApiError::from)?;
         Ok(Auth {
             claims: Some(claims),
             level: PhantomData,

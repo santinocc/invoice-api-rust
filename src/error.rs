@@ -6,7 +6,8 @@ use axum::{
 };
 
 use crate::{
-    api::ListQueryError, invoice::ValidationError, reconcile::TransactionError, store::StoreError,
+    api::ListQueryError, auth::Denied, invoice::ValidationError, reconcile::TransactionError,
+    store::StoreError,
 };
 
 pub enum ApiError {
@@ -109,6 +110,15 @@ impl ApiError {
     pub fn from_invoices(error: StoreError) -> ApiError {
         eprintln!("{error}"); // the real cause goes to the log, never to the client
         ApiError::InvoicesFailed
+    }
+}
+
+impl From<Denied> for ApiError {
+    fn from(denied: Denied) -> ApiError {
+        match denied {
+            Denied::Forbidden => ApiError::Forbidden,
+            other => ApiError::Unauthorized(other.message()),
+        }
     }
 }
 

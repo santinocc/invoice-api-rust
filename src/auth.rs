@@ -44,6 +44,26 @@ pub enum TokenError {
     Invalid,
 }
 
+/// Why a request was turned away. The first three mean "we do not know who you are".
+#[derive(Debug, PartialEq, Eq)]
+pub enum Denied {
+    Missing,
+    Expired,
+    Invalid,
+    Forbidden,
+}
+
+impl Denied {
+    pub fn message(&self) -> &'static str {
+        match self {
+            Denied::Missing => "missing bearer token",
+            Denied::Expired => "token expired",
+            Denied::Invalid => "invalid token",
+            Denied::Forbidden => "your role may not use this route",
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Tokens {
     encoding: EncodingKey,
@@ -92,6 +112,22 @@ impl Tokens {
                 jsonwebtoken::errors::ErrorKind::ExpiredSignature => TokenError::Expired,
                 _ => TokenError::Invalid,
             })
+    }
+
+    /// The whole check, for any transport: takes the value of the `Authorization`
+    /// header (or gRPC metadata) and the lowest role the route accepts.
+    pub fn check(&self, authorization: Option<&str>, needed: Role) -> Result<Claims, Denied> {
+        let token = authorization
+            .and_then(|value| value.strip_prefix("Bearer "))
+            .ok_or(Denied::Missing)?;
+        let claims = self.verify(token).map_err(|error| match error {
+            TokenError::Expired => Denied::Expired,
+            TokenError::Invalid => Denied::Invalid,
+        })?;
+        if !claims.role.allows(needed) {
+            return Err(Denied::Forbidden);
+        }
+        Ok(claims)
     }
 }
 
@@ -172,6 +208,30 @@ mod tests {
         assert_eq!(Role::parse("admin"), Some(Role::Admin));
         assert_eq!(Role::parse("root"), None);
         assert_eq!(Role::parse("Admin"), None);
+    }
+
+    #[test]
+    fn check_accepts_a_good_header() {
+        let header = format!("Bearer {}", tokens().issue("ana", Role::Writer, 60));
+        let claims = tokens().check(Some(&header), Role::Reader).unwrap();
+        assert_eq!(claims.sub, "ana");
+    }
+
+    #[test]
+    fn check_says_why_it_refuses() {
+        let good = tokens().issue("ana", Role::Reader, 60);
+        let expired = tokens().issue_until("ana", Role::Admin, 1);
+        let cases = [
+            (None, Denied::Missing),
+            (Some(String::from("Basic abc")), Denied::Missing),
+            (Some(String::from("Bearer nonsense")), Denied::Invalid),
+            (Some(format!("Bearer {expired}")), Denied::Expired),
+            (Some(format!("Bearer {good}")), Denied::Forbidden),
+        ];
+        for (header, why) in cases {
+            let result = tokens().check(header.as_deref(), Role::Writer);
+            assert_eq!(result, Err(why));
+        }
     }
 
     #[test]

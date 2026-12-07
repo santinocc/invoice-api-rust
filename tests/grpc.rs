@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use invoice_api_rust::auth::{Role, Tokens};
 use invoice_api_rust::grpc::proto::GetInvoiceRequest;
 use invoice_api_rust::grpc::proto::invoice_service_client::InvoiceServiceClient;
 use invoice_api_rust::grpc::proto::invoice_service_server::InvoiceService;
@@ -101,6 +102,7 @@ async fn a_database_failure_is_internal_and_says_nothing_about_it(pool: PgPool) 
 /// A gRPC server on a random free port, and the button that asks it to stop.
 async fn start(
     pool: PgPool,
+    tokens: Option<Tokens>,
 ) -> (
     std::net::SocketAddr,
     oneshot::Sender<()>,
@@ -109,9 +111,14 @@ async fn start(
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let (stop, stopped) = oneshot::channel::<()>();
-    let server = tokio::spawn(serve(listener, InvoiceGrpc::new(pool), async move {
-        stopped.await.ok();
-    }));
+    let server = tokio::spawn(serve(
+        listener,
+        InvoiceGrpc::new(pool),
+        tokens,
+        async move {
+            stopped.await.ok();
+        },
+    ));
     (address, stop, server)
 }
 
@@ -126,6 +133,69 @@ async fn stop_and_wait(
         .expect("the server did not stop")
         .unwrap()
         .unwrap();
+}
+
+const SECRET: &str = "0123456789abcdef0123456789abcdef";
+const NOBODY: &str = "00000000-0000-0000-0000-000000000000";
+
+fn ask_with(id: &str, authorization: &str) -> Request<GetInvoiceRequest> {
+    let mut request = ask(id);
+    request
+        .metadata_mut()
+        .insert("authorization", authorization.parse().unwrap());
+    request
+}
+
+#[sqlx::test]
+async fn without_a_token_the_call_is_unauthenticated(pool: PgPool) {
+    let tokens = Tokens::new(SECRET).unwrap();
+    let (address, stop, server) = start(pool, Some(tokens)).await;
+
+    let mut client = InvoiceServiceClient::connect(format!("http://{address}"))
+        .await
+        .unwrap();
+    let status = client.get_invoice(ask(NOBODY)).await.unwrap_err();
+
+    assert_eq!(status.code(), Code::Unauthenticated);
+    assert_eq!(status.message(), "missing bearer token");
+    stop_and_wait(stop, server).await;
+}
+
+#[sqlx::test]
+async fn a_bad_token_is_unauthenticated(pool: PgPool) {
+    let tokens = Tokens::new(SECRET).unwrap();
+    let (address, stop, server) = start(pool, Some(tokens)).await;
+
+    let mut client = InvoiceServiceClient::connect(format!("http://{address}"))
+        .await
+        .unwrap();
+    let status = client
+        .get_invoice(ask_with(NOBODY, "Bearer nonsense"))
+        .await
+        .unwrap_err();
+
+    assert_eq!(status.code(), Code::Unauthenticated);
+    assert_eq!(status.message(), "invalid token");
+    stop_and_wait(stop, server).await;
+}
+
+#[sqlx::test]
+async fn a_reader_gets_past_the_check(pool: PgPool) {
+    let tokens = Tokens::new(SECRET).unwrap();
+    let header = format!("Bearer {}", tokens.issue("ana", Role::Reader, 60));
+    let (address, stop, server) = start(pool, Some(tokens)).await;
+
+    let mut client = InvoiceServiceClient::connect(format!("http://{address}"))
+        .await
+        .unwrap();
+    // Past the check, the lookup runs and finds nothing: NOT_FOUND, not UNAUTHENTICATED.
+    let status = client
+        .get_invoice(ask_with(NOBODY, &header))
+        .await
+        .unwrap_err();
+
+    assert_eq!(status.code(), Code::NotFound);
+    stop_and_wait(stop, server).await;
 }
 
 #[sqlx::test]
@@ -143,7 +213,7 @@ async fn an_invoice_comes_back_over_a_real_port(pool: PgPool) {
     };
     let totals = calculate_totals(&invoice.items);
     let id = create_invoice(&pool, &invoice, &totals).await.unwrap();
-    let (address, stop, server) = start(pool).await;
+    let (address, stop, server) = start(pool, None).await;
 
     let mut client = InvoiceServiceClient::connect(format!("http://{address}"))
         .await
@@ -159,7 +229,7 @@ async fn an_invoice_comes_back_over_a_real_port(pool: PgPool) {
 
 #[sqlx::test]
 async fn a_missing_invoice_is_not_found_over_the_wire_too(pool: PgPool) {
-    let (address, stop, server) = start(pool).await;
+    let (address, stop, server) = start(pool, None).await;
 
     let mut client = InvoiceServiceClient::connect(format!("http://{address}"))
         .await
@@ -176,7 +246,7 @@ async fn a_missing_invoice_is_not_found_over_the_wire_too(pool: PgPool) {
 
 #[sqlx::test]
 async fn an_idle_server_stops_at_once(pool: PgPool) {
-    let (_address, stop, server) = start(pool).await;
+    let (_address, stop, server) = start(pool, None).await;
 
     stop.send(()).unwrap();
 

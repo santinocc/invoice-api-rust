@@ -6,6 +6,7 @@ use tonic::transport::Server;
 use tonic::transport::server::TcpIncoming;
 use tonic::{Request, Response, Status};
 
+use crate::auth::{Denied, Role, Tokens};
 use crate::invoice::LineItem;
 use crate::store::{self, StoreError, StoredInvoice};
 use proto::invoice_service_server::{InvoiceService, InvoiceServiceServer};
@@ -82,15 +83,45 @@ impl InvoiceService for InvoiceGrpc {
     }
 }
 
+impl From<Denied> for Status {
+    fn from(denied: Denied) -> Status {
+        match denied {
+            Denied::Forbidden => Status::permission_denied(denied.message()),
+            other => Status::unauthenticated(other.message()),
+        }
+    }
+}
+
+/// Runs before every call. With auth on, the `authorization` metadata must carry a
+/// valid token; every role may call `GetInvoice`, so the lowest role is enough.
+fn check_token(
+    tokens: Option<Tokens>,
+) -> impl FnMut(Request<()>) -> Result<Request<()>, Status> + Clone {
+    move |request| {
+        if let Some(tokens) = &tokens {
+            let header = request
+                .metadata()
+                .get("authorization")
+                .and_then(|value| value.to_str().ok());
+            tokens.check(header, Role::Reader)?;
+        }
+        Ok(request)
+    }
+}
+
 /// Serves `service` until `shutdown` completes. Then it stops taking new connections
 /// and waits for the calls already running to finish before it returns.
 pub async fn serve(
     listener: TcpListener,
     service: InvoiceGrpc,
+    tokens: Option<Tokens>,
     shutdown: impl Future<Output = ()>,
 ) -> Result<(), tonic::transport::Error> {
     Server::builder()
-        .add_service(InvoiceServiceServer::new(service))
+        .add_service(InvoiceServiceServer::with_interceptor(
+            service,
+            check_token(tokens),
+        ))
         .serve_with_incoming_shutdown(TcpIncoming::from(listener), shutdown)
         .await
 }
@@ -176,5 +207,47 @@ mod tests {
 
         assert_eq!(status.code(), Code::Internal);
         assert_eq!(status.message(), "could not load the invoice");
+    }
+
+    #[test]
+    fn a_denial_maps_to_the_matching_grpc_code() {
+        for (denied, code) in [
+            (Denied::Missing, Code::Unauthenticated),
+            (Denied::Expired, Code::Unauthenticated),
+            (Denied::Invalid, Code::Unauthenticated),
+            (Denied::Forbidden, Code::PermissionDenied),
+        ] {
+            let message = denied.message();
+            let status = Status::from(denied);
+            assert_eq!(status.code(), code);
+            assert_eq!(status.message(), message);
+        }
+    }
+
+    fn call_with(header: Option<&str>, tokens: Option<Tokens>) -> Result<(), Status> {
+        let mut request = Request::new(());
+        if let Some(value) = header {
+            request
+                .metadata_mut()
+                .insert("authorization", value.parse().unwrap());
+        }
+        check_token(tokens)(request).map(|_| ())
+    }
+
+    #[test]
+    fn the_interceptor_checks_the_authorization_metadata() {
+        let tokens = Tokens::new("0123456789abcdef0123456789abcdef").unwrap();
+        let good = format!("Bearer {}", tokens.issue("ana", Role::Reader, 60));
+
+        assert!(call_with(Some(&good), Some(tokens.clone())).is_ok());
+        let missing = call_with(None, Some(tokens.clone())).unwrap_err();
+        assert_eq!(missing.code(), Code::Unauthenticated);
+        let bad = call_with(Some("Bearer nonsense"), Some(tokens)).unwrap_err();
+        assert_eq!(bad.message(), "invalid token");
+    }
+
+    #[test]
+    fn with_auth_off_the_interceptor_lets_everything_through() {
+        assert!(call_with(None, None).is_ok());
     }
 }
