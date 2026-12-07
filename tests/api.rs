@@ -32,6 +32,7 @@ fn router_with_events(
             events,
             stats: stats.clone(),
             tokens: None,
+            cache: None,
         }),
         receiver,
         stats,

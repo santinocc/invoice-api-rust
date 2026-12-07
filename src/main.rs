@@ -3,6 +3,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use invoice_api_rust::auth::Tokens;
+use invoice_api_rust::cache::{self, Cache};
 use invoice_api_rust::grpc::{self, InvoiceGrpc};
 use invoice_api_rust::http::{AppState, app, serve};
 use invoice_api_rust::worker::{self, Events, Stats};
@@ -39,6 +40,15 @@ async fn main() {
         Some(_) => println!("auth: on"),
         None => println!("auth: OFF (JWT_SECRET is not set), every route is open"),
     }
+    let cache = cache::enabled_from(env::var("CACHE_ENABLED").ok().as_deref())
+        .unwrap_or_else(|message| panic!("{message}"))
+        .then(|| {
+            let url =
+                env::var("REDIS_URL").expect("REDIS_URL must be set when CACHE_ENABLED is true");
+            Cache::new(&url, Duration::from_secs(60), Duration::from_millis(50))
+                .expect("REDIS_URL is not a valid Redis address")
+        });
+    println!("cache: {}", if cache.is_some() { "on" } else { "off" });
     let database_url = env::var("DATABASE_URL").expect("DATABASE_URL must be set");
     let pool = PgPoolOptions::new()
         .max_connections(10)
@@ -94,6 +104,7 @@ async fn main() {
                 events,
                 stats,
                 tokens: tokens.clone(),
+                cache,
             }),
             stop_servers.clone().cancelled_owned(),
         )

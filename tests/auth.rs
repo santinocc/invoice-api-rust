@@ -25,6 +25,7 @@ fn router(pool: PgPool, tokens: Option<Tokens>) -> Router {
         events,
         stats,
         tokens,
+        cache: None,
     })
 }
 

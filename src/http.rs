@@ -1,7 +1,8 @@
 use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
-use axum::http::StatusCode;
+use axum::http::{StatusCode, header};
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use sqlx::PgPool;
@@ -13,6 +14,7 @@ use crate::api::{
     StatsResponse,
 };
 use crate::auth::Tokens;
+use crate::cache::Cache;
 use crate::error::ApiError;
 use crate::guard::{Admin, Auth, Reader, Writer};
 use crate::invoice::{Invoice, calculate_totals};
@@ -28,6 +30,8 @@ pub struct AppState {
     pub events: Events,
     pub stats: Arc<Stats>,
     pub tokens: Option<Tokens>,
+    /// `None` means no cache: every read goes to the database.
+    pub cache: Option<Cache>,
 }
 
 async fn healthz() -> Json<serde_json::Value> {
@@ -55,19 +59,32 @@ async fn post_invoice(
     ))
 }
 
+/// A body that is already JSON text, sent as it is.
+fn json_text(body: String) -> Response {
+    ([(header::CONTENT_TYPE, "application/json")], body).into_response()
+}
+
 async fn get_invoice(
     _auth: Auth<Reader>,
     State(state): State<AppState>,
     Path(id): Path<String>,
-) -> Result<Json<InvoiceResponse>, ApiError> {
+) -> Result<Response, ApiError> {
+    if let Some(cache) = &state.cache
+        && let Some(json) = cache.get(&id).await
+    {
+        return Ok(json_text(json));
+    }
     let stored = store::get_invoice(&state.pool, &id)
         .await
         .map_err(ApiError::from_load)?;
-    Ok(Json(InvoiceResponse::new(
-        stored.id,
-        &stored.invoice,
-        &stored.totals,
-    )))
+    let canonical_id = stored.id.clone();
+    let response = InvoiceResponse::new(stored.id, &stored.invoice, &stored.totals);
+    let Some(cache) = &state.cache else {
+        return Ok(Json(response).into_response());
+    };
+    let json = serde_json::to_string(&response).map_err(|_| ApiError::LoadFailed)?;
+    cache.put(&canonical_id, &json).await;
+    Ok(json_text(json))
 }
 
 async fn list_invoices(
@@ -149,6 +166,7 @@ mod tests {
             events,
             stats,
             tokens: None,
+            cache: None,
         })
     }
 

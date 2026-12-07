@@ -23,8 +23,19 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+      # The cache tests talk to a real Redis.
+      redis:
+        image: redis:8.8.4-alpine
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     env:
       DATABASE_URL: postgres://invoice:invoice@127.0.0.1:5432/invoice
+      REDIS_URL: redis://127.0.0.1:6379
       # The query! macros read the checked-in .sqlx/ data instead of asking the database.
       # If a query changes and .sqlx/ is not regenerated (cargo sqlx prepare), this build fails.
       SQLX_OFFLINE: "true"
