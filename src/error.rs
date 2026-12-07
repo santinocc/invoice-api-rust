@@ -1,7 +1,10 @@
 use axum::{
     Json,
     extract::rejection::BytesRejection,
-    http::{HeaderValue, StatusCode, header::WWW_AUTHENTICATE},
+    http::{
+        HeaderValue, StatusCode,
+        header::{RETRY_AFTER, WWW_AUTHENTICATE},
+    },
     response::{IntoResponse, Response},
 };
 
@@ -22,11 +25,17 @@ pub enum ApiError {
     InvoicesFailed,
     Unauthorized(&'static str),
     Forbidden,
+    /// Too many requests: try again after this many seconds.
+    TooManyRequests(u64),
 }
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let unauthorized = matches!(self, ApiError::Unauthorized(_));
+        let retry_after = match self {
+            ApiError::TooManyRequests(seconds) => Some(seconds),
+            _ => None,
+        };
         let (status, message) = match self {
             ApiError::BadBody => (
                 StatusCode::BAD_REQUEST,
@@ -62,12 +71,21 @@ impl IntoResponse for ApiError {
                 StatusCode::FORBIDDEN,
                 String::from("your role may not use this route"),
             ),
+            ApiError::TooManyRequests(_) => (
+                StatusCode::TOO_MANY_REQUESTS,
+                String::from("too many requests, slow down"),
+            ),
         };
         let mut response = (status, Json(serde_json::json!({ "error": message}))).into_response();
         if unauthorized {
             response
                 .headers_mut()
                 .insert(WWW_AUTHENTICATE, HeaderValue::from_static("Bearer"));
+        }
+        if let Some(seconds) = retry_after {
+            response
+                .headers_mut()
+                .insert(RETRY_AFTER, HeaderValue::from(seconds));
         }
         response
     }
@@ -298,6 +316,14 @@ mod tests {
     async fn a_forbidden_error_is_403_without_the_scheme() {
         let response = ApiError::Forbidden.into_response();
         assert_eq!(response.status(), StatusCode::FORBIDDEN);
+        assert!(response.headers().get("www-authenticate").is_none());
+    }
+
+    #[tokio::test]
+    async fn too_many_requests_is_429_and_says_when_to_come_back() {
+        let response = ApiError::TooManyRequests(17).into_response();
+        assert_eq!(response.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(response.headers()["retry-after"], "17");
         assert!(response.headers().get("www-authenticate").is_none());
     }
 }

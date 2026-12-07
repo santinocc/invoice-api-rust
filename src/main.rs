@@ -6,6 +6,7 @@ use invoice_api_rust::auth::Tokens;
 use invoice_api_rust::cache::{self, Cache};
 use invoice_api_rust::grpc::{self, InvoiceGrpc};
 use invoice_api_rust::http::{AppState, app, serve};
+use invoice_api_rust::limiter::{self, RateLimiter};
 use invoice_api_rust::worker::{self, Events, Stats};
 use sqlx::postgres::PgPoolOptions;
 use tokio::signal::{self, unix::SignalKind};
@@ -49,6 +50,23 @@ async fn main() {
                 .expect("REDIS_URL is not a valid Redis address")
         });
     println!("cache: {}", if cache.is_some() { "on" } else { "off" });
+    let limiter = limiter::limit_from(env::var("RATE_LIMIT_PER_MINUTE").ok().as_deref())
+        .unwrap_or_else(|message| panic!("{message}"))
+        .map(|limit| {
+            let url = env::var("REDIS_URL")
+                .expect("REDIS_URL must be set when RATE_LIMIT_PER_MINUTE is set");
+            RateLimiter::new(
+                &url,
+                limit,
+                Duration::from_secs(60),
+                Duration::from_millis(50),
+            )
+            .expect("REDIS_URL is not a valid Redis address")
+        });
+    match &limiter {
+        Some(_) => println!("rate limit: on"),
+        None => println!("rate limit: off"),
+    }
     let database_url = env::var("DATABASE_URL").expect("DATABASE_URL must be set");
     let pool = PgPoolOptions::new()
         .max_connections(10)
@@ -105,6 +123,7 @@ async fn main() {
                 stats,
                 tokens: tokens.clone(),
                 cache,
+                limiter,
             }),
             stop_servers.clone().cancelled_owned(),
         )

@@ -2,10 +2,12 @@ use axum::body::Bytes;
 use axum::extract::rejection::BytesRejection;
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{StatusCode, header};
+use axum::middleware;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use sqlx::PgPool;
+use std::net::SocketAddr;
 use std::sync::Arc;
 use tokio::net::TcpListener;
 
@@ -18,6 +20,7 @@ use crate::cache::Cache;
 use crate::error::ApiError;
 use crate::guard::{Admin, Auth, Reader, Writer};
 use crate::invoice::{Invoice, calculate_totals};
+use crate::limiter::{self, RateLimiter};
 use crate::reconcile::{Transaction, distinct_amounts, suggest, validate_transactions};
 use crate::store::{self, ListFilter};
 use crate::worker::{Events, Stats};
@@ -32,6 +35,8 @@ pub struct AppState {
     pub tokens: Option<Tokens>,
     /// `None` means no cache: every read goes to the database.
     pub cache: Option<Cache>,
+    /// `None` means no limit on how many requests a caller may make.
+    pub limiter: Option<RateLimiter>,
 }
 
 async fn healthz() -> Json<serde_json::Value> {
@@ -133,6 +138,10 @@ pub fn app(state: AppState) -> Router {
         .route("/invoices/{id}", get(get_invoice))
         .route("/reconcile", post(post_reconcile))
         .layer(DefaultBodyLimit::max(1 << 20))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            limiter::limit,
+        ))
         .with_state(state)
 }
 
@@ -143,9 +152,13 @@ pub async fn serve(
     app: Router,
     shutdown: impl Future<Output = ()> + Send + 'static,
 ) -> std::io::Result<()> {
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown)
-        .await
+    // With the address of each connection, so the rate limiter can tell callers apart.
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown)
+    .await
 }
 
 #[cfg(test)]
@@ -167,6 +180,7 @@ mod tests {
             stats,
             tokens: None,
             cache: None,
+            limiter: None,
         })
     }
 

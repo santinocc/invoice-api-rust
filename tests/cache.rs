@@ -31,6 +31,7 @@ fn router(pool: PgPool, cache: Option<Cache>) -> Router {
         stats,
         tokens: None,
         cache,
+        limiter: None,
     })
 }
 
