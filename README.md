@@ -6,7 +6,7 @@ This is a learning project, built with guidance from Claude Code. The assistant 
 
 ## Status
 
-Stages 0 to 4 of 8 are finished. This list shows only what is actually done.
+Stages 0 to 5 of 8 are finished. This list shows only what is actually done.
 
 - [x] A Cargo project with the compiler pinned (Rust 1.99.0), and CI that runs `cargo fmt --check`, `cargo clippy` and `cargo test`
 - [x] A local environment in Docker Compose: PostgreSQL, Redis and Jaeger (a trace viewer)
@@ -25,16 +25,20 @@ Stages 0 to 4 of 8 are finished. This list shows only what is actually done.
   - a clean stop order: the server first, then the worker counts what is still queued, with a 5-second limit before the program gives up on it
   - `GET /stats` shows what the worker knows
 - [x] Stage 4, one gRPC endpoint (Tonic): `InvoiceService.GetInvoice`, the same lookup as `GET /invoices/{id}`, on its own port. The `.proto` file is compiled at build time by `protox`, a Protobuf compiler written in Rust, so `protoc` does not have to be installed. Both servers share one stop signal, and the worker still stops last.
-- [x] 129 tests: 89 unit tests, 16 API tests (the whole app, with a real database), 7 gRPC tests (the service directly, and over a real port with the generated client), 2 shutdown tests, 10 store tests and 5 worker tests. Each database test creates its own throwaway database. CI runs them against a PostgreSQL service.
+- [x] Stage 5, security and Redis (all of it is Rust-only and switched off by default, see [Security and Redis](#security-and-redis)):
+  - JWT (HS256) with three roles, `reader` < `writer` < `admin`, checked on every HTTP route except `/healthz` and on the gRPC call. A small program, `mint_token`, signs tokens for testing
+  - a Redis cache for `GET /invoices/{id}`: cache-aside, 60-second expiry
+  - a Redis rate limiter: fixed window per caller, `429` with `Retry-After`
+  - Redis trouble never fails a request: both the cache and the limiter fail open, and count their errors
+- [x] 182 tests: 114 unit tests, 16 API tests (the whole app, with a real database), 9 auth tests, 7 cache tests and 9 rate limiter tests (these need Redis), 10 gRPC tests (the service directly, over a real port with the generated client, and with tokens), 2 shutdown tests, 10 store tests and 5 worker tests. Each database test creates its own throwaway database. CI runs them against PostgreSQL and Redis services.
 
 Not done yet:
 
-- [ ] Stage 5: JWT with roles, and Redis for a cache and a rate limiter
 - [ ] Stage 6: logs, metrics (Prometheus) and traces (OpenTelemetry, viewed in Jaeger)
 - [ ] Stage 7: the Go-vs-Rust benchmark
 - [ ] Stage 8: README with a diagram, a "what I learned coming from Java and Go" note, Docker image
 
-Left out on purpose: Kubernetes (I did it in another project), updating or deleting invoices (the Go service does not have them either).
+Left out on purpose: Kubernetes (I did it in another project), updating or deleting invoices (the Go service does not have them either), a login endpoint (tokens come from `mint_token`), a token bucket limiter (a fixed window is simpler), cache invalidation (invoices never change) and protection against a cache stampede (many requests for one cold key reach the database together), a rate limit on gRPC, and reading `X-Forwarded-For` behind a proxy.
 
 ## Endpoints
 
@@ -65,6 +69,32 @@ Errors are always `{"error": "..."}`. The lists use keyset pagination (a bookmar
 
 The contract is in [`proto/invoice.proto`](proto/invoice.proto). The server listens on `GRPC_PORT` (default 50051), without TLS. The Go service has no gRPC, so the Go-vs-Rust benchmark compares HTTP with HTTP only. To try it by hand you need a gRPC client such as `grpcurl`; the tests use the generated Rust client.
 
+## Security and Redis
+
+Nothing here is on unless you set its variable, so the plain service behaves as before and the Go-vs-Rust comparison stays like for like.
+
+| Variable | Effect |
+|---|---|
+| `JWT_SECRET` | At least 32 bytes. Turns auth on. Unset: every route is open and the program says so at start-up |
+| `CACHE_ENABLED` | `true` caches `GET /invoices/{id}` in Redis for 60 seconds. Unset or `false` is off. Needs `REDIS_URL` |
+| `RATE_LIMIT_PER_MINUTE` | A whole number of 1 or more: each caller may make that many requests per minute. Unset is off (do not leave it empty). Needs `REDIS_URL` |
+| `REDIS_URL` | For example `redis://127.0.0.1:6380` |
+
+**Roles.** A token holds one `role`. `reader` may use the `GET /invoices` routes and `GetInvoice`, `writer` may also use `POST /invoices` and `POST /reconcile`, `admin` may also use `GET /stats`. A missing, bad or expired token is `401` (with `WWW-Authenticate: Bearer`), a role that is too low is `403`. The token is checked before the body is read. Tokens are signed with HS256 and the algorithm is fixed, so a token that says `alg: none` is refused. On gRPC the token goes in the `authorization` metadata, and a bad one is `UNAUTHENTICATED`. Every role may call `GetInvoice`, so `PERMISSION_DENIED` cannot happen there yet.
+
+To make a token (subject, role, seconds it stays valid):
+
+```sh
+JWT_SECRET=$(printf 'x%.0s' {1..32}) cargo run --bin mint_token -- ana writer 3600
+curl -H "Authorization: Bearer <the token>" localhost:8080/invoices
+```
+
+**Cache.** The handler asks Redis first, then PostgreSQL, then stores the answer. Only found invoices are stored, a `404` never is. There is no invalidation: invoices cannot change, so the 60-second expiry only limits memory.
+
+**Rate limit.** Each caller has a counter in Redis. The first request starts a one-minute window and the counter disappears when it ends. A caller is the subject of a valid token, otherwise the address of the connection. `/healthz` is never limited. The answer over the limit is `429` with `Retry-After` in seconds. Behind a proxy every caller would share the proxy's address, which is why `X-Forwarded-For` is a next step and not done.
+
+**When Redis is down.** Each Redis call has a 50 ms limit. On an error or a timeout the cache acts as a miss and the limiter lets the request in. The error is counted, and the first one and every thousandth are logged. The counters are not shown anywhere yet: Stage 6 turns them into metrics.
+
 ## Requirements
 
 - Docker with Docker Compose
@@ -81,7 +111,7 @@ cargo run
 
 The program applies the database migrations when it starts. `PORT` defaults to 8080: if something else already uses it, set another one (for example `PORT=3000`). `STATS_INTERVAL_SECS` (default 30) sets how often the worker refreshes. It must be a whole number of 1 or more, otherwise the program refuses to start.
 
-`GRPC_PORT` (default 50051) is the gRPC port.
+`GRPC_PORT` (default 50051) is the gRPC port. For auth, the cache and the limiter see [Security and Redis](#security-and-redis).
 
 To stop it, press Ctrl-C or send SIGTERM: both servers finish the requests in flight, then the worker stops, then the program exits.
 
@@ -96,7 +126,7 @@ The services use these local ports: PostgreSQL 5434, Redis 6380, Jaeger UI 16686
 
 ## Test
 
-The database tests need the PostgreSQL container from `docker compose up` and `DATABASE_URL` set as above.
+The database tests need the PostgreSQL container from `docker compose up` and `DATABASE_URL` set as above. The cache and rate limiter tests also need Redis from the same compose file (`REDIS_URL`, default `redis://127.0.0.1:6380`).
 
 ```sh
 cargo fmt --check
