@@ -60,6 +60,7 @@ fn lookup_error(error: sqlx::Error) -> StoreError {
     }
 }
 
+#[tracing::instrument(name = "store.get_invoice", skip_all, fields(id = %id))]
 pub async fn get_invoice(pool: &PgPool, id: &str) -> Result<StoredInvoice, StoreError> {
     let row = sqlx::query!(
         r#"SELECT id::text AS "id!", vendor, issue_date::text AS "issue_date!",
@@ -111,6 +112,7 @@ pub async fn get_invoice(pool: &PgPool, id: &str) -> Result<StoredInvoice, Store
     })
 }
 
+#[tracing::instrument(name = "store.create_invoice", skip_all)]
 pub async fn create_invoice(
     pool: &PgPool,
     invoice: &Invoice,
@@ -171,6 +173,7 @@ pub struct InvoiceRow {
     pub total: i64,
 }
 
+#[tracing::instrument(name = "store.list_invoices", skip_all)]
 pub async fn list_invoices(
     pool: &PgPool,
     filter: &ListFilter,
@@ -208,6 +211,7 @@ pub async fn list_invoices(
 
 /// How many invoices are past their due date, and what they add up to.
 /// "Past due" is decided by the database clock (`CURRENT_DATE`).
+#[tracing::instrument(name = "store.overdue_totals", skip_all)]
 pub async fn overdue_totals(pool: &PgPool) -> Result<(i64, i64), StoreError> {
     let row = sqlx::query!(
         r#"SELECT count(*) AS "count!", COALESCE(sum(total), 0)::bigint AS "total!"
@@ -221,6 +225,7 @@ pub async fn overdue_totals(pool: &PgPool) -> Result<(i64, i64), StoreError> {
 
 /// The invoices whose total is one of `totals`, as the reconcile step needs them:
 /// ordered by due date, then id. The whole slice travels as one array parameter.
+#[tracing::instrument(name = "store.find_by_totals", skip_all)]
 pub async fn find_by_totals(
     pool: &PgPool,
     totals: &[i64],

@@ -71,6 +71,7 @@ fn status_from(error: StoreError) -> Status {
 
 #[tonic::async_trait]
 impl InvoiceService for InvoiceGrpc {
+    #[tracing::instrument(name = "grpc.get_invoice", skip_all)]
     async fn get_invoice(
         &self,
         request: Request<proto::GetInvoiceRequest>,

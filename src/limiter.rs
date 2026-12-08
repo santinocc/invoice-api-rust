@@ -92,6 +92,7 @@ impl RateLimiter {
     }
 
     /// Counts one request from `who` and says whether it may go on.
+    #[tracing::instrument(name = "rate_limit.check", skip_all)]
     pub async fn check(&self, who: &str) -> Verdict {
         match timeout(self.patience, self.count(who)).await {
             Ok(Ok(count)) if count.requests > i64::from(self.limit) => {

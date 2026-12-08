@@ -24,6 +24,10 @@ jsonwebtoken = { version = "=12.0.0", default-features = false, features = ["rus
 tower-http = { version = "=0.7.1", default-features = false, features = ["trace", "request-id"] }
 metrics = "=0.24.6"
 metrics-exporter-prometheus = { version = "=0.18.3", default-features = false }
+opentelemetry = "=0.33.1"
+opentelemetry_sdk = { version = "=0.33.1", default-features = false, features = ["trace", "rt-tokio"] }
+opentelemetry-otlp = { version = "=0.33.1", default-features = false, features = ["grpc-tonic", "trace"] }
+tracing-opentelemetry = { version = "=0.34.0", default-features = false }
 tracing = "=0.1.44"
 tracing-subscriber = { version = "=0.3.23", features = ["env-filter", "json"] }
 redis = { version = "=1.8.2", default-features = false, features = ["tokio-comp", "connection-manager"] }
@@ -34,5 +38,6 @@ tonic-prost-build = "=0.14.9"
 
 [dev-dependencies]
 http-body-util = "=0.1.5"
+opentelemetry_sdk = { version = "=0.33.1", features = ["testing"] }
 tower = { version = "=0.5.3", features = ["util"] }
 tokio = { version = "=1.54.1", features = ["io-util", "sync", "time"]}

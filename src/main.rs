@@ -37,7 +37,13 @@ async fn shutdown_signal() {
 async fn main() {
     let format = telemetry::log_format_from(env::var("LOG_FORMAT").ok().as_deref())
         .unwrap_or_else(|message| panic!("{message}"));
-    telemetry::init_logging(format).unwrap_or_else(|message| panic!("{message}"));
+    let endpoint = telemetry::endpoint_from(env::var("OTLP_ENDPOINT").ok().as_deref())
+        .unwrap_or_else(|message| panic!("{message}"));
+    let ratio = telemetry::trace_ratio_from(env::var("TRACE_SAMPLE_RATIO").ok().as_deref())
+        .unwrap_or_else(|message| panic!("{message}"));
+    let traces = endpoint.map(|endpoint| telemetry::TraceExport { endpoint, ratio });
+    let tracer_provider =
+        telemetry::init_telemetry(format, traces).unwrap_or_else(|message| panic!("{message}"));
     let metrics = observe::install_metrics().unwrap_or_else(|message| panic!("{message}"));
     let every = worker::interval_from(env::var("STATS_INTERVAL_SECS").ok().as_deref())
         .unwrap_or_else(|message| panic!("{message}"));
@@ -68,6 +74,7 @@ async fn main() {
         auth = tokens.is_some(),
         cache = cache.is_some(),
         rate_limit = limiter.is_some(),
+        traces = tracer_provider.is_some(),
         "features"
     );
     if tokens.is_none() {
@@ -181,5 +188,11 @@ async fn main() {
     served.expect("server error");
     grpc_served.expect("gRPC server error");
     metrics_served.expect("metrics server error");
+    // Send the traces still waiting in the queue before the program ends.
+    if let Some(provider) = tracer_provider
+        && let Err(error) = provider.shutdown()
+    {
+        tracing::warn!(%error, "could not send the last traces");
+    }
     tracing::info!("stopped");
 }

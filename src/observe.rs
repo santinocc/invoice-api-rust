@@ -144,12 +144,14 @@ pub fn request_span(request: &axum::http::Request<Body>) -> Span {
         method = %request.method(),
         route = %route_of(request),
         request_id = %id,
+        status = tracing::field::Empty,
     )
 }
 
 /// One line when a request is done. It is `debug`, so a busy service does not log
 /// every request by default: the metrics count them instead.
-pub fn request_done(response: &Response, latency: Duration, _span: &Span) {
+pub fn request_done(response: &Response, latency: Duration, span: &Span) {
+    span.record("status", response.status().as_u16());
     tracing::debug!(
         status = response.status().as_u16(),
         latency_ms = latency.as_millis() as u64,

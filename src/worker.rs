@@ -128,6 +128,7 @@ pub async fn run(
     tracing::info!("stats worker stopped");
 }
 
+#[tracing::instrument(name = "worker.refresh", skip_all)]
 async fn refresh(pool: &PgPool, stats: &Stats) {
     match store::overdue_totals(pool).await {
         Ok((overdue_count, overdue_total)) => {

@@ -66,6 +66,7 @@ impl Cache {
     }
 
     /// The cached JSON of an invoice, or `None` for a miss or any trouble with Redis.
+    #[tracing::instrument(name = "cache.get", skip_all, fields(id = %id))]
     pub async fn get(&self, id: &str) -> Option<String> {
         let mut connection = self.connection.clone();
         match timeout(self.patience, connection.get(Self::key(id))).await {
@@ -91,6 +92,7 @@ impl Cache {
     }
 
     /// Remembers the JSON for the time to live. A failure is counted and nothing more.
+    #[tracing::instrument(name = "cache.put", skip_all, fields(id = %id))]
     pub async fn put(&self, id: &str, json: &str) {
         let mut connection = self.connection.clone();
         let millis = self.ttl.as_millis() as u64;
