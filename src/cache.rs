@@ -109,7 +109,7 @@ impl Cache {
     fn failed(&self, what: &str, why: &str) {
         let so_far = self.counters.errors.fetch_add(1, Ordering::Relaxed) + 1;
         if so_far == 1 || so_far.is_multiple_of(1000) {
-            eprintln!("cache: {what} failed ({so_far} so far): {why}");
+            tracing::warn!(operation = what, errors_so_far = so_far, %why, "cache call failed");
         }
     }
 }
@@ -135,6 +135,28 @@ mod tests {
     #[test]
     fn keys_are_prefixed() {
         assert_eq!(Cache::key("abc"), "invoice:abc");
+    }
+
+    #[tokio::test]
+    async fn only_the_first_and_every_thousandth_failure_is_logged() {
+        let cache = Cache::new(
+            "redis://127.0.0.1:1",
+            Duration::from_secs(60),
+            Duration::from_millis(50),
+        )
+        .unwrap();
+
+        let logged = crate::telemetry::capture(|| {
+            for _ in 0..2000 {
+                cache.failed("get", "boom");
+            }
+        });
+
+        let lines: Vec<&str> = logged.lines().collect();
+        assert_eq!(lines.len(), 3, "{logged}");
+        assert!(lines[0].contains("errors_so_far=1 "), "{}", lines[0]);
+        assert!(lines[2].contains("errors_so_far=2000 "), "{}", lines[2]);
+        assert_eq!(cache.errors(), 2000);
     }
 
     #[test]

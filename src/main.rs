@@ -7,6 +7,7 @@ use invoice_api_rust::cache::{self, Cache};
 use invoice_api_rust::grpc::{self, InvoiceGrpc};
 use invoice_api_rust::http::{AppState, app, serve};
 use invoice_api_rust::limiter::{self, RateLimiter};
+use invoice_api_rust::telemetry;
 use invoice_api_rust::worker::{self, Events, Stats};
 use sqlx::postgres::PgPoolOptions;
 use tokio::signal::{self, unix::SignalKind};
@@ -28,19 +29,18 @@ async fn shutdown_signal() {
         _ = ctrl_c => {}
         _ = terminate => {}
     }
-    println!("shutting down: finishing the requests in flight");
+    tracing::info!("shutting down: finishing the requests in flight");
 }
 
 #[tokio::main]
 async fn main() {
+    let format = telemetry::log_format_from(env::var("LOG_FORMAT").ok().as_deref())
+        .unwrap_or_else(|message| panic!("{message}"));
+    telemetry::init_logging(format).unwrap_or_else(|message| panic!("{message}"));
     let every = worker::interval_from(env::var("STATS_INTERVAL_SECS").ok().as_deref())
         .unwrap_or_else(|message| panic!("{message}"));
     let tokens = Tokens::from_env(env::var("JWT_SECRET").ok().as_deref())
         .unwrap_or_else(|message| panic!("{message}"));
-    match tokens {
-        Some(_) => println!("auth: on"),
-        None => println!("auth: OFF (JWT_SECRET is not set), every route is open"),
-    }
     let cache = cache::enabled_from(env::var("CACHE_ENABLED").ok().as_deref())
         .unwrap_or_else(|message| panic!("{message}"))
         .then(|| {
@@ -49,7 +49,6 @@ async fn main() {
             Cache::new(&url, Duration::from_secs(60), Duration::from_millis(50))
                 .expect("REDIS_URL is not a valid Redis address")
         });
-    println!("cache: {}", if cache.is_some() { "on" } else { "off" });
     let limiter = limiter::limit_from(env::var("RATE_LIMIT_PER_MINUTE").ok().as_deref())
         .unwrap_or_else(|message| panic!("{message}"))
         .map(|limit| {
@@ -63,9 +62,14 @@ async fn main() {
             )
             .expect("REDIS_URL is not a valid Redis address")
         });
-    match &limiter {
-        Some(_) => println!("rate limit: on"),
-        None => println!("rate limit: off"),
+    tracing::info!(
+        auth = tokens.is_some(),
+        cache = cache.is_some(),
+        rate_limit = limiter.is_some(),
+        "features"
+    );
+    if tokens.is_none() {
+        tracing::warn!("auth is OFF (JWT_SECRET is not set): every route is open");
     }
     let database_url = env::var("DATABASE_URL").expect("DATABASE_URL must be set");
     let pool = PgPoolOptions::new()
@@ -83,14 +87,14 @@ async fn main() {
     let listener = tokio::net::TcpListener::bind(&address)
         .await
         .expect("could not bind the port");
-    println!("listening on {address}");
+    tracing::info!(%address, "listening");
 
     let grpc_port = env::var("GRPC_PORT").unwrap_or_else(|_| String::from("50051"));
     let grpc_address = format!("0.0.0.0:{grpc_port}");
     let grpc_listener = tokio::net::TcpListener::bind(&grpc_address)
         .await
         .expect("could not bind the gRPC port");
-    println!("gRPC listening on {grpc_address}");
+    tracing::info!(address = %grpc_address, "gRPC listening");
 
     let stats = Arc::new(Stats::default());
     let (events, receiver) = Events::channel(stats.clone(), 1024);
@@ -149,12 +153,12 @@ async fn main() {
     match timeout(Duration::from_secs(5), &mut worker).await {
         Ok(joined) => joined.expect("the stats worker panicked"),
         Err(_) => {
-            eprintln!("the stats worker did not stop within 5 seconds: giving up on it");
+            tracing::error!("the stats worker did not stop within 5 seconds: giving up on it");
             worker.abort();
         }
     }
     pool.close().await;
     served.expect("server error");
     grpc_served.expect("gRPC server error");
-    println!("stopped");
+    tracing::info!("stopped");
 }

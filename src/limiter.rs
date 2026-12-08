@@ -137,7 +137,7 @@ impl RateLimiter {
     fn failed(&self, why: &str) -> Verdict {
         let so_far = self.counters.errors.fetch_add(1, Ordering::Relaxed) + 1;
         if so_far == 1 || so_far.is_multiple_of(1000) {
-            eprintln!("rate limit: check failed ({so_far} so far): {why}");
+            tracing::warn!(errors_so_far = so_far, %why, "rate limit check failed");
         }
         Verdict::Allowed
     }
@@ -200,6 +200,28 @@ mod tests {
         for bad in ["0", "-5", "ten", "", "1.5", " 5"] {
             assert!(limit_from(Some(bad)).is_err(), "{bad:?} should be refused");
         }
+    }
+
+    #[tokio::test]
+    async fn only_the_first_and_every_thousandth_failure_is_logged() {
+        let limiter = RateLimiter::new(
+            "redis://127.0.0.1:1",
+            10,
+            Duration::from_secs(60),
+            Duration::from_millis(50),
+        )
+        .unwrap();
+
+        let logged = crate::telemetry::capture(|| {
+            for _ in 0..2000 {
+                assert_eq!(limiter.failed("boom"), Verdict::Allowed);
+            }
+        });
+
+        let lines: Vec<&str> = logged.lines().collect();
+        assert_eq!(lines.len(), 3, "{logged}");
+        assert!(lines[0].contains("errors_so_far=1 "), "{}", lines[0]);
+        assert!(lines[2].contains("errors_so_far=2000 "), "{}", lines[2]);
     }
 
     #[test]

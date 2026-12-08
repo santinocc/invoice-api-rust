@@ -124,7 +124,7 @@ pub async fn run(
     while let Some(event) = events.recv().await {
         stats.record(event);
     }
-    println!("stats worker: stopped");
+    tracing::info!("stats worker stopped");
 }
 
 async fn refresh(pool: &PgPool, stats: &Stats) {
@@ -135,14 +135,12 @@ async fn refresh(pool: &PgPool, stats: &Stats) {
                 overdue_total,
             };
             if snapshot != stats.get() {
-                println!(
-                    "stats worker: {overdue_count} overdue invoices, {overdue_total} in total"
-                );
+                tracing::info!(overdue_count, overdue_total, "overdue figures changed");
             }
             stats.set(snapshot);
         }
         // Keep the last good snapshot and try again at the next tick.
-        Err(error) => eprintln!("stats worker: {error}"),
+        Err(error) => tracing::error!(%error, "stats worker could not refresh"),
     }
 }
 

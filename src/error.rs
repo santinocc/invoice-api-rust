@@ -96,7 +96,7 @@ impl ApiError {
         match error {
             StoreError::NotFound => ApiError::NotFound,
             other => {
-                eprintln!("{other}");
+                tracing::error!(error = %other, "could not load an invoice");
                 ApiError::LoadFailed
             }
         }
@@ -110,7 +110,8 @@ impl ApiError {
         match error {
             StoreError::BadCursor => ApiError::BadRequest(ListQueryError::BadCursor.to_string()),
             other => {
-                eprintln!("{other}"); // the real cause goes to the log, never to the client
+                // the real cause goes to the log, never to the client
+                tracing::error!(error = %other, "could not list invoices");
                 ApiError::ListFailed
             }
         }
@@ -126,7 +127,8 @@ impl From<TransactionError> for ApiError {
 impl ApiError {
     /// The error of a failed read of the invoices for a reconcile: always ours (500).
     pub fn from_invoices(error: StoreError) -> ApiError {
-        eprintln!("{error}"); // the real cause goes to the log, never to the client
+        // the real cause goes to the log, never to the client
+        tracing::error!(%error, "could not load the invoices for a reconcile");
         ApiError::InvoicesFailed
     }
 }
@@ -163,7 +165,8 @@ impl From<serde_json::Error> for ApiError {
 }
 impl From<StoreError> for ApiError {
     fn from(error: StoreError) -> ApiError {
-        eprintln!("{error}"); // the real cause goes to the log, never to the client
+        // the real cause goes to the log, never to the client
+        tracing::error!(%error, "could not save an invoice");
         ApiError::Internal
     }
 }

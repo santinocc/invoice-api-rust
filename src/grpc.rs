@@ -63,7 +63,7 @@ fn status_from(error: StoreError) -> Status {
     match error {
         StoreError::NotFound => Status::not_found("invoice not found"),
         other => {
-            eprintln!("{other}");
+            tracing::error!(error = %other, "could not load an invoice");
             Status::internal("could not load the invoice")
         }
     }
