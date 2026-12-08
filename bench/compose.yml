@@ -38,6 +38,25 @@ services:
       db:
         condition: service_healthy
 
+  # The Go service with its pool of database connections limited to 10, like the Rust one.
+  # Same code, two lines added while the image is built (see Dockerfile.go).
+  gopool:
+    profiles: ["gopool"]
+    build:
+      context: ../../invoice-api
+      dockerfile: ../invoice-api-rust/bench/Dockerfile.go
+      args:
+        POOL: "10"
+    <<: *limits
+    environment:
+      - PORT=8080
+      - DATABASE_URL=postgres://invoice:invoice@db:5432/${BENCH_DB:-bench}
+    ports:
+      - "127.0.0.1:18082:8080"
+    depends_on:
+      db:
+        condition: service_healthy
+
   rust:
     profiles: ["rust"]
     build:
