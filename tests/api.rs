@@ -315,7 +315,7 @@ async fn reconcile_with_no_invoices_leaves_everything_unmatched(pool: PgPool) {
 #[sqlx::test]
 async fn bad_reconcile_requests_are_400_with_the_go_messages(pool: PgPool) {
     let wrong_body = "request body must be JSON with a transactions list";
-    let wrong_count = "send between 1 and 1000 transactions";
+    let wrong_count = "invalid transactions: send between 1 and 1000 transactions";
     let cases = [
         ("nope", wrong_body),
         (r#"{"transactions":[],"extra":1}"#, wrong_body),
@@ -325,19 +325,19 @@ async fn bad_reconcile_requests_are_400_with_the_go_messages(pool: PgPool) {
         ("{}", wrong_count),
         (
             r#"{"transactions":[{"date":"2026-11-28","amount":1}]}"#,
-            "transaction 0: id is required",
+            "invalid transactions: transaction 0: id is required",
         ),
         (
             r#"{"transactions":[{"id":"tx_1","date":"2026-11-28","amount":0}]}"#,
-            "transaction 0: amount must be above 0",
+            "invalid transactions: transaction 0: amount must be above 0",
         ),
         (
             r#"{"transactions":[{"id":"tx_1","date":"2026-11-28","amount":1},{"id":"tx_1","date":"2026-11-28","amount":2}]}"#,
-            "transaction 1: duplicate id \"tx_1\"",
+            "invalid transactions: transaction 1: duplicate id \"tx_1\"",
         ),
         (
             r#"{"transactions":[{"id":"tx_1","date":"yesterday","amount":1}]}"#,
-            "transaction 0: date must look like 2026-11-28",
+            "invalid transactions: transaction 0: date must look like 2026-11-28",
         ),
     ];
 

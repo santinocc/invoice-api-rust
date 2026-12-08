@@ -120,7 +120,8 @@ impl ApiError {
 
 impl From<TransactionError> for ApiError {
     fn from(error: TransactionError) -> ApiError {
-        ApiError::BadRequest(error.to_string())
+        // Go wraps every one of these errors in "invalid transactions"; the same words come first here.
+        ApiError::BadRequest(format!("invalid transactions: {error}"))
     }
 }
 
@@ -278,7 +279,7 @@ mod tests {
         assert_eq!(status, StatusCode::BAD_REQUEST);
         assert_eq!(
             body,
-            serde_json::json!({"error": "transaction 2: amount must be above 0"})
+            serde_json::json!({"error": "invalid transactions: transaction 2: amount must be above 0"})
         );
     }
 
