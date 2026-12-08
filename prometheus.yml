@@ -1,0 +1,8 @@
+# What Prometheus reads. METRICS_PORT of the service is 9100 unless you changed it.
+global:
+  scrape_interval: 5s
+
+scrape_configs:
+  - job_name: invoice-api-rust
+    static_configs:
+      - targets: ["host.docker.internal:9100"]

@@ -6,7 +6,7 @@ This is a learning project, built with guidance from Claude Code. The assistant 
 
 ## Status
 
-Stages 0 to 5 of 8 are finished. This list shows only what is actually done.
+Stages 0 to 6 of 8 are finished. This list shows only what is actually done.
 
 - [x] A Cargo project with the compiler pinned (Rust 1.99.0), and CI that runs `cargo fmt --check`, `cargo clippy` and `cargo test`
 - [x] A local environment in Docker Compose: PostgreSQL, Redis and Jaeger (a trace viewer)
@@ -30,15 +30,20 @@ Stages 0 to 5 of 8 are finished. This list shows only what is actually done.
   - a Redis cache for `GET /invoices/{id}`: cache-aside, 60-second expiry
   - a Redis rate limiter: fixed window per caller, `429` with `Retry-After`
   - Redis trouble never fails a request: both the cache and the limiter fail open, and count their errors
-- [x] 182 tests: 114 unit tests, 16 API tests (the whole app, with a real database), 9 auth tests, 7 cache tests and 9 rate limiter tests (these need Redis), 10 gRPC tests (the service directly, over a real port with the generated client, and with tokens), 2 shutdown tests, 10 store tests and 5 worker tests. Each database test creates its own throwaway database. CI runs them against PostgreSQL and Redis services.
+- [x] Stage 6, observability (always on unless noted, see [Observability](#observability)):
+  - logs with `tracing`: `LOG_FORMAT=json` for one JSON object per line, `RUST_LOG` for how much
+  - every request gets an `x-request-id` and runs inside a span with its method, route and id
+  - Prometheus metrics on their own port: requests by route and status, how long they take, requests in flight, cache, rate limiter, gRPC calls, the worker's figures and the database pool
+  - traces with OpenTelemetry to Jaeger, only when `OTLP_ENDPOINT` is set
+  - Prometheus is in the Docker Compose file, ready to read the metrics
+- [x] 214 tests: 126 unit tests, 16 API tests (the whole app, with a real database), 9 auth tests, 7 cache tests, 9 rate limiter tests (these need Redis), 7 tests of the other metrics, 8 tests of the request metrics and ids, 5 trace tests (the spans are read from memory, Jaeger is not needed), 10 gRPC tests (the service directly, over a real port with the generated client, and with tokens), 2 shutdown tests, 10 store tests and 5 worker tests. Each database test creates its own throwaway database. CI runs them against PostgreSQL and Redis services.
 
 Not done yet:
 
-- [ ] Stage 6: logs, metrics (Prometheus) and traces (OpenTelemetry, viewed in Jaeger)
 - [ ] Stage 7: the Go-vs-Rust benchmark
 - [ ] Stage 8: README with a diagram, a "what I learned coming from Java and Go" note, Docker image
 
-Left out on purpose: Kubernetes (I did it in another project), updating or deleting invoices (the Go service does not have them either), a login endpoint (tokens come from `mint_token`), a token bucket limiter (a fixed window is simpler), cache invalidation (invoices never change) and protection against a cache stampede (many requests for one cold key reach the database together), a rate limit on gRPC, and reading `X-Forwarded-For` behind a proxy.
+Left out on purpose: Kubernetes (I did it in another project), updating or deleting invoices (the Go service does not have them either), a login endpoint (tokens come from `mint_token`), a token bucket limiter (a fixed window is simpler), cache invalidation (invoices never change) and protection against a cache stampede (many requests for one cold key reach the database together), a rate limit on gRPC, and reading `X-Forwarded-For` behind a proxy, a Grafana dashboard (Prometheus has its own page for looking at the numbers), and reading a trace id that a caller sends (nothing calls this service yet).
 
 ## Endpoints
 
@@ -95,6 +100,46 @@ curl -H "Authorization: Bearer <the token>" localhost:8080/invoices
 
 **When Redis is down.** Each Redis call has a 50 ms limit. On an error or a timeout the cache acts as a miss and the limiter lets the request in. The error is counted, and the first one and every thousandth are logged. The counters are not shown anywhere yet: Stage 6 turns them into metrics.
 
+## Observability
+
+| Variable | Effect |
+|---|---|
+| `LOG_FORMAT` | `pretty` (default) is one readable line per event, `json` is one JSON object per line. Anything else stops the start-up |
+| `RUST_LOG` | How much is logged, for example `debug`, or `invoice_api_rust=debug,sqlx=warn`. Default `info`. A value that cannot be read stops the start-up |
+| `METRICS_PORT` | The port of `GET /metrics` (default 9100). It is a separate port, so the API's token check and rate limit never see it |
+| `OTLP_ENDPOINT` | The address of an OpenTelemetry collector, for example `http://127.0.0.1:4317` (Jaeger). Unset means no traces are sent. Do not leave it empty |
+| `TRACE_SAMPLE_RATIO` | A number from 0 to 1: the share of traces that start here and are kept. Default 1 |
+
+**Logs.** Events carry fields (`address=0.0.0.0:8080`), not only text. Every line written while a request runs also carries the request's id and route. The line "request finished" with the status and the time taken is at `debug` level, because a busy service should not write a line for every request by default: the metrics count them.
+
+**Request ids.** Each answer has an `x-request-id` header. If the caller sends one, it is kept, so a request can be followed across services.
+
+**Metrics.** `curl localhost:9100/metrics` shows, in the Prometheus text format:
+
+| Metric | What it counts |
+|---|---|
+| `http_requests_total{method,route,status}` | Requests. `route` is the pattern (`/invoices/{id}`), never the real path, and a path no route matches is `unmatched`; a method other than the usual seven is `OTHER`. So the number of series stays small whatever a client sends |
+| `http_request_duration_seconds{method,route}` | A histogram of the time taken, in buckets from 1 ms to 5 s |
+| `http_requests_in_flight` | Requests being served now. A request whose caller hangs up still counts down |
+| `cache_requests_total{result}` | `hit`, `miss` or `error` |
+| `rate_limit_requests_total{result}` | `allowed`, `limited` or `error` |
+| `grpc_requests_total{code}` | gRPC calls by status code, including the calls the token check turns away |
+| `events_dropped_total` | Events that did not fit in the worker's channel |
+| `invoices_overdue`, `invoices_overdue_amount` | The worker's figures after its last refresh |
+| `db_pool_connections{state}` | Database connections `idle` and `used`, read at the moment of the scrape |
+
+The cache and rate limiter errors, and the dropped events, were counted before in memory (the tests read those); the metrics are the same numbers shown outside.
+
+Prometheus is in the Compose file and reads the service every 5 seconds (settings in `prometheus.yml`). With the service running on your machine:
+
+```sh
+docker compose up -d prometheus
+```
+
+then open <http://localhost:9090>, choose Status, then Targets: `invoice-api-rust` should be `UP`. A query to try: `rate(http_requests_total[1m])`.
+
+**Traces.** Start the service with `OTLP_ENDPOINT=http://127.0.0.1:4317`, make some requests, open Jaeger at <http://localhost:16686>, choose the service `invoice-api-rust` and click Find Traces. A request is one trace: the `request` span holds the steps inside it as children (`rate_limit.check`, `cache.get`, `store.get_invoice`, `cache.put`). gRPC calls are traces too, and so is each refresh of the stats worker. Traces are sent in batches, and the last ones are sent when the program stops. Without `OTLP_ENDPOINT` nothing is sent, but the spans are still created, which costs a little; Stage 7 measures it.
+
 ## Requirements
 
 - Docker with Docker Compose
@@ -122,7 +167,7 @@ curl -s -X POST localhost:8080/invoices -d '{"vendor":"Example Supplies","issue_
 curl -s 'localhost:8080/invoices?limit=5'
 ```
 
-The services use these local ports: PostgreSQL 5434, Redis 6380, Jaeger UI 16686 (<http://localhost:16686>), and 4317 and 4318 for traces. The PostgreSQL port differs from the Go project's (5432) so both can run together. The settings are in `.env.example`.
+The services use these local ports: PostgreSQL 5434, Redis 6380, Prometheus 9090 (<http://localhost:9090>), Jaeger UI 16686 (<http://localhost:16686>), and 4317 and 4318 for traces. The service itself uses 8080 (HTTP), 50051 (gRPC) and 9100 (metrics). The PostgreSQL port differs from the Go project's (5432) so both can run together. The settings are in `.env.example`.
 
 ## Test
 
