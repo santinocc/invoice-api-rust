@@ -27,15 +27,16 @@ if [ "$MODE" = rate ]; then QPS=(-q $((RATE / 50))); fi
 
 # Starts the load for $1 seconds and writes what hey sees to files starting with $2.
 load() {
-  local seconds=$1 prefix=$2 i=0 id conns
+  local seconds=$1 prefix=$2 i=0 id conns pids=()
   case $WORKLOAD in
     w1) # 20 invoices, 50 connections shared between them
       while read -r id; do
         conns=2; [ $i -lt 10 ] && conns=3
         hey -z "${seconds}s" -c $conns ${QPS[@]+"${QPS[@]}"} -o csv "$BASE/invoices/$id" >"${prefix}.part$i.csv" 2>/dev/null &
+        pids+=($!)
         i=$((i + 1))
       done <bench/payloads/ids.txt
-      wait ;;
+      wait "${pids[@]}" ;;
     w2)
       hey -z "${seconds}s" -c 50 ${QPS[@]+"${QPS[@]}"} -o csv "$BASE/invoices?limit=20" >"${prefix}.part0.csv" 2>/dev/null ;;
     w3)
