@@ -1,0 +1,71 @@
+# The benchmark set-up: PostgreSQL, one service under test at a time, and the extras for the variants.
+# Both services get the same limits. Start one with:  docker compose -f bench/compose.yml --profile go up -d go
+name: invoice-bench
+
+x-limits: &limits
+  cpus: 2
+  mem_limit: 512m
+
+services:
+  db:
+    image: postgres:17.10-alpine
+    environment:
+      POSTGRES_USER: invoice
+      POSTGRES_PASSWORD: invoice # local benchmark only, not a real secret
+      POSTGRES_DB: postgres
+    ports:
+      - "127.0.0.1:5435:5432"
+    cpus: 2
+    mem_limit: 1g
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U invoice -d postgres"]
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+  go:
+    profiles: ["go"]
+    build:
+      context: ../../invoice-api
+      dockerfile: ../invoice-api-rust/bench/Dockerfile.go
+    <<: *limits
+    environment:
+      - PORT=8080
+      - DATABASE_URL=postgres://invoice:invoice@db:5432/${BENCH_DB:-bench}
+    ports:
+      - "127.0.0.1:18080:8080"
+    depends_on:
+      db:
+        condition: service_healthy
+
+  rust:
+    profiles: ["rust"]
+    build:
+      context: ..
+      dockerfile: bench/Dockerfile.rust
+    <<: *limits
+    environment:
+      - PORT=8080
+      - DATABASE_URL=postgres://invoice:invoice@db:5432/${BENCH_DB:-bench}
+      # A name without a value is passed on only when it is set in the shell that
+      # starts the benchmark. That is how the variants switch features on.
+      - CACHE_ENABLED
+      - RATE_LIMIT_PER_MINUTE
+      - JWT_SECRET
+      - REDIS_URL
+      - OTLP_ENDPOINT
+      - TRACE_SAMPLE_RATIO
+    ports:
+      - "127.0.0.1:18081:8080"
+      - "127.0.0.1:19100:9100"
+    depends_on:
+      db:
+        condition: service_healthy
+
+  # Only for the variants that need them.
+  redis:
+    profiles: ["variants"]
+    image: redis:8.8.4-alpine
+  jaeger:
+    profiles: ["variants"]
+    image: jaegertracing/jaeger:2.23.0

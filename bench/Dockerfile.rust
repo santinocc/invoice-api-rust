@@ -1,0 +1,12 @@
+# The Rust service, release build, for the benchmark. Build context: the root of this repository.
+FROM rust:1.99.0-slim-trixie AS build
+WORKDIR /src
+COPY . .
+# The queries were checked at development time and saved in .sqlx, so no database is needed here.
+ENV SQLX_OFFLINE=true
+RUN cargo build --release --locked --bin invoice-api-rust
+
+FROM debian:trixie-20261104-slim
+COPY --from=build /src/target/release/invoice-api-rust /usr/local/bin/invoice-api-rust
+USER nobody
+CMD ["invoice-api-rust"]
