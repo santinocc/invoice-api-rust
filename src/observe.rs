@@ -13,6 +13,7 @@ use axum::middleware::Next;
 use axum::response::Response;
 use axum::routing::get;
 use metrics_exporter_prometheus::{Matcher, PrometheusBuilder, PrometheusHandle};
+use sqlx::PgPool;
 use tower_http::request_id::{MakeRequestId, RequestId};
 use tracing::Span;
 
@@ -41,13 +42,24 @@ pub async fn upkeep(handle: PrometheusHandle) {
     }
 }
 
+/// How many database connections are in use and how many are waiting for work.
+/// Read when the page is asked for, so the numbers are never older than the scrape.
+fn pool_gauges(pool: &PgPool) {
+    let idle = pool.num_idle();
+    let used = (pool.size() as usize).saturating_sub(idle);
+    metrics::gauge!("db_pool_connections", "state" => "idle").set(idle as f64);
+    metrics::gauge!("db_pool_connections", "state" => "used").set(used as f64);
+}
+
 /// The page Prometheus reads: `GET /metrics`, in the Prometheus text format.
-pub fn metrics_app(handle: PrometheusHandle) -> Router {
+pub fn metrics_app(handle: PrometheusHandle, pool: PgPool) -> Router {
     Router::new().route(
         "/metrics",
         get(move || {
             let handle = handle.clone();
+            let pool = pool.clone();
             async move {
+                pool_gauges(&pool);
                 (
                     [(
                         header::CONTENT_TYPE,

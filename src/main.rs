@@ -159,7 +159,7 @@ async fn main() {
     let metrics_server = async {
         let result = serve(
             metrics_listener,
-            observe::metrics_app(metrics),
+            observe::metrics_app(metrics, pool.clone()),
             stop_servers.clone().cancelled_owned(),
         )
         .await;

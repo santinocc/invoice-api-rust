@@ -4,7 +4,7 @@ use sqlx::PgPool;
 use tokio::net::TcpListener;
 use tonic::transport::Server;
 use tonic::transport::server::TcpIncoming;
-use tonic::{Request, Response, Status};
+use tonic::{Code, Request, Response, Status};
 
 use crate::auth::{Denied, Role, Tokens};
 use crate::invoice::LineItem;
@@ -76,11 +76,33 @@ impl InvoiceService for InvoiceGrpc {
         request: Request<proto::GetInvoiceRequest>,
     ) -> Result<Response<proto::Invoice>, Status> {
         let id = request.into_inner().id;
-        let stored = store::get_invoice(&self.pool, &id)
+        let result = store::get_invoice(&self.pool, &id)
             .await
-            .map_err(status_from)?;
-        Ok(Response::new(proto::Invoice::from(stored)))
+            .map_err(status_from)
+            .map(|stored| Response::new(proto::Invoice::from(stored)));
+        count_call(match &result {
+            Ok(_) => Code::Ok,
+            Err(status) => status.code(),
+        });
+        result
     }
+}
+
+/// The name of a status code as it is written in the metric. Codes this service never
+/// answers with are filed together, so the number of series stays small.
+fn code_label(code: Code) -> &'static str {
+    match code {
+        Code::Ok => "OK",
+        Code::NotFound => "NOT_FOUND",
+        Code::Internal => "INTERNAL",
+        Code::Unauthenticated => "UNAUTHENTICATED",
+        Code::PermissionDenied => "PERMISSION_DENIED",
+        _ => "OTHER",
+    }
+}
+
+fn count_call(code: Code) {
+    metrics::counter!("grpc_requests_total", "code" => code_label(code)).increment(1);
 }
 
 impl From<Denied> for Status {
@@ -103,7 +125,11 @@ fn check_token(
                 .metadata()
                 .get("authorization")
                 .and_then(|value| value.to_str().ok());
-            tokens.check(header, Role::Reader)?;
+            if let Err(denied) = tokens.check(header, Role::Reader) {
+                let status = Status::from(denied);
+                count_call(status.code());
+                return Err(status);
+            }
         }
         Ok(request)
     }
@@ -249,5 +275,20 @@ mod tests {
     #[test]
     fn with_auth_off_the_interceptor_lets_everything_through() {
         assert!(call_with(None, None).is_ok());
+    }
+
+    #[test]
+    fn the_codes_the_service_answers_with_have_their_own_label() {
+        assert_eq!(code_label(Code::Ok), "OK");
+        assert_eq!(code_label(Code::NotFound), "NOT_FOUND");
+        assert_eq!(code_label(Code::Internal), "INTERNAL");
+        assert_eq!(code_label(Code::Unauthenticated), "UNAUTHENTICATED");
+        assert_eq!(code_label(Code::PermissionDenied), "PERMISSION_DENIED");
+    }
+
+    #[test]
+    fn any_other_code_is_filed_as_other() {
+        assert_eq!(code_label(Code::Aborted), "OTHER");
+        assert_eq!(code_label(Code::Unavailable), "OTHER");
     }
 }

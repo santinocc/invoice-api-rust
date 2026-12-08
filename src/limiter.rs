@@ -96,12 +96,14 @@ impl RateLimiter {
         match timeout(self.patience, self.count(who)).await {
             Ok(Ok(count)) if count.requests > i64::from(self.limit) => {
                 self.counters.limited.fetch_add(1, Ordering::Relaxed);
+                metrics::counter!("rate_limit_requests_total", "result" => "limited").increment(1);
                 Verdict::Limited {
                     retry_after_secs: (count.millis_left.max(0) as u64).div_ceil(1000).max(1),
                 }
             }
             Ok(Ok(_)) => {
                 self.counters.allowed.fetch_add(1, Ordering::Relaxed);
+                metrics::counter!("rate_limit_requests_total", "result" => "allowed").increment(1);
                 Verdict::Allowed
             }
             Ok(Err(error)) => self.failed(&error.to_string()),
@@ -136,6 +138,7 @@ impl RateLimiter {
     /// Redis is in trouble: count it, log the first one and every thousandth, let the request in.
     fn failed(&self, why: &str) -> Verdict {
         let so_far = self.counters.errors.fetch_add(1, Ordering::Relaxed) + 1;
+        metrics::counter!("rate_limit_requests_total", "result" => "error").increment(1);
         if so_far == 1 || so_far.is_multiple_of(1000) {
             tracing::warn!(errors_so_far = so_far, %why, "rate limit check failed");
         }

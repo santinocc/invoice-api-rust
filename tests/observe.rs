@@ -194,7 +194,10 @@ async fn the_metrics_page_is_prometheus_text() {
         .uri("/metrics")
         .body(Body::empty())
         .unwrap();
-    let response = metrics_app(handle).oneshot(request).await.unwrap();
+    let response = metrics_app(handle, dead_pool())
+        .oneshot(request)
+        .await
+        .unwrap();
 
     assert_eq!(response.status(), StatusCode::OK);
     assert!(

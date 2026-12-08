@@ -96,6 +96,7 @@ impl Events {
     pub fn invoice_created(&self) {
         if self.sender.try_send(Event::InvoiceCreated).is_err() {
             self.stats.dropped.fetch_add(1, Ordering::Relaxed);
+            metrics::counter!("events_dropped_total").increment(1);
         }
     }
 }
@@ -138,6 +139,8 @@ async fn refresh(pool: &PgPool, stats: &Stats) {
                 tracing::info!(overdue_count, overdue_total, "overdue figures changed");
             }
             stats.set(snapshot);
+            metrics::gauge!("invoices_overdue").set(overdue_count as f64);
+            metrics::gauge!("invoices_overdue_amount").set(overdue_total as f64);
         }
         // Keep the last good snapshot and try again at the next tick.
         Err(error) => tracing::error!(%error, "stats worker could not refresh"),

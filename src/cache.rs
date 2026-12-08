@@ -71,10 +71,12 @@ impl Cache {
         match timeout(self.patience, connection.get(Self::key(id))).await {
             Ok(Ok(Some(json))) => {
                 self.counters.hits.fetch_add(1, Ordering::Relaxed);
+                metrics::counter!("cache_requests_total", "result" => "hit").increment(1);
                 Some(json)
             }
             Ok(Ok(None)) => {
                 self.counters.misses.fetch_add(1, Ordering::Relaxed);
+                metrics::counter!("cache_requests_total", "result" => "miss").increment(1);
                 None
             }
             Ok(Err(error)) => {
@@ -108,6 +110,7 @@ impl Cache {
     /// under load does not fill the log.
     fn failed(&self, what: &str, why: &str) {
         let so_far = self.counters.errors.fetch_add(1, Ordering::Relaxed) + 1;
+        metrics::counter!("cache_requests_total", "result" => "error").increment(1);
         if so_far == 1 || so_far.is_multiple_of(1000) {
             tracing::warn!(operation = what, errors_so_far = so_far, %why, "cache call failed");
         }
