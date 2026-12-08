@@ -10,6 +10,8 @@ use sqlx::PgPool;
 use std::net::SocketAddr;
 use std::sync::Arc;
 use tokio::net::TcpListener;
+use tower_http::request_id::{PropagateRequestIdLayer, SetRequestIdLayer};
+use tower_http::trace::TraceLayer;
 
 use crate::api::{
     InvoiceRequest, InvoiceResponse, ListQuery, ListResponse, ReconcileRequest, ReconcileResponse,
@@ -21,6 +23,7 @@ use crate::error::ApiError;
 use crate::guard::{Admin, Auth, Reader, Writer};
 use crate::invoice::{Invoice, calculate_totals};
 use crate::limiter::{self, RateLimiter};
+use crate::observe::{self, RequestIds};
 use crate::reconcile::{Transaction, distinct_amounts, suggest, validate_transactions};
 use crate::store::{self, ListFilter};
 use crate::worker::{Events, Stats};
@@ -142,6 +145,16 @@ pub fn app(state: AppState) -> Router {
             state.clone(),
             limiter::limit,
         ))
+        // From the inside out: count the request, copy its id to the answer, log it, give it an id.
+        .layer(middleware::from_fn(observe::track))
+        .layer(PropagateRequestIdLayer::x_request_id())
+        .layer(
+            TraceLayer::new_for_http()
+                .make_span_with(observe::request_span)
+                .on_request(())
+                .on_response(observe::request_done),
+        )
+        .layer(SetRequestIdLayer::x_request_id(RequestIds::new()))
         .with_state(state)
 }
 
@@ -209,5 +222,24 @@ mod tests {
         let response = app.oneshot(request).await.unwrap();
 
         assert_eq!(response.status(), StatusCode::NOT_FOUND);
+    }
+
+    #[tokio::test]
+    async fn the_log_lines_of_a_request_name_the_request() {
+        let app = test_app();
+        let request = Request::builder()
+            .uri("/healthz")
+            .header("x-request-id", "trace-me-42")
+            .body(Body::empty())
+            .unwrap();
+
+        let logged = crate::telemetry::capture_async(async {
+            app.oneshot(request).await.unwrap();
+        })
+        .await;
+
+        assert!(logged.contains("request_id=trace-me-42"), "{logged}");
+        assert!(logged.contains("route=/healthz"), "{logged}");
+        assert!(logged.contains("status=200"), "{logged}");
     }
 }

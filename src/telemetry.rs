@@ -40,9 +40,12 @@ pub fn init_logging(format: LogFormat) -> Result<(), String> {
     started.map_err(|error| error.to_string())
 }
 
-/// Runs `run` with a logger that writes into a string, and returns what was logged.
+/// A logger that writes into a string. Test only.
 #[cfg(test)]
-pub(crate) fn capture(run: impl FnOnce()) -> String {
+fn recording() -> (
+    std::sync::Arc<std::sync::Mutex<Vec<u8>>>,
+    impl tracing::Subscriber + Send + Sync,
+) {
     use std::sync::{Arc, Mutex};
     use tracing_subscriber::fmt::MakeWriter;
 
@@ -68,13 +71,47 @@ pub(crate) fn capture(run: impl FnOnce()) -> String {
         }
     }
 
+    // Every log call remembers whether anyone was listening the first time it ran. Tests run
+    // in parallel, so one that runs before a capture would make the call remember "nobody".
+    // A global subscriber that throws everything away keeps every call switched on;
+    // the capture below then takes over on its own thread.
+    static GLOBAL: std::sync::Once = std::sync::Once::new();
+    GLOBAL.call_once(|| {
+        let _ = tracing::subscriber::set_global_default(
+            tracing_subscriber::fmt()
+                .with_writer(std::io::sink)
+                .with_max_level(tracing::Level::DEBUG)
+                .finish(),
+        );
+    });
+
     let sink = Sink(Arc::default());
     let subscriber = tracing_subscriber::fmt()
         .with_writer(sink.clone())
         .with_ansi(false)
+        .with_max_level(tracing::Level::DEBUG)
         .finish();
+    (sink.0, subscriber)
+}
+
+/// Runs `run` with a logger that writes into a string, and returns what was logged.
+#[cfg(test)]
+pub(crate) fn capture(run: impl FnOnce()) -> String {
+    let (written, subscriber) = recording();
     tracing::subscriber::with_default(subscriber, run);
-    let bytes = sink.0.lock().unwrap().clone();
+    let bytes = written.lock().unwrap().clone();
+    String::from_utf8(bytes).unwrap()
+}
+
+/// The same for async code. It only sees what runs on the current thread, which is
+/// all of it in a `#[tokio::test]` (the default runtime has one thread).
+#[cfg(test)]
+pub(crate) async fn capture_async(run: impl Future<Output = ()>) -> String {
+    let (written, subscriber) = recording();
+    let guard = tracing::subscriber::set_default(subscriber);
+    run.await;
+    drop(guard);
+    let bytes = written.lock().unwrap().clone();
     String::from_utf8(bytes).unwrap()
 }
 

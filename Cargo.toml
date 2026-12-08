@@ -21,6 +21,9 @@ tonic = "=0.14.9"
 tonic-prost = "=0.14.9"
 prost = "=0.14.6"
 jsonwebtoken = { version = "=12.0.0", default-features = false, features = ["rust_crypto"] }
+tower-http = { version = "=0.7.1", default-features = false, features = ["trace", "request-id"] }
+metrics = "=0.24.6"
+metrics-exporter-prometheus = { version = "=0.18.3", default-features = false }
 tracing = "=0.1.44"
 tracing-subscriber = { version = "=0.3.23", features = ["env-filter", "json"] }
 redis = { version = "=1.8.2", default-features = false, features = ["tokio-comp", "connection-manager"] }

@@ -7,6 +7,7 @@ use invoice_api_rust::cache::{self, Cache};
 use invoice_api_rust::grpc::{self, InvoiceGrpc};
 use invoice_api_rust::http::{AppState, app, serve};
 use invoice_api_rust::limiter::{self, RateLimiter};
+use invoice_api_rust::observe;
 use invoice_api_rust::telemetry;
 use invoice_api_rust::worker::{self, Events, Stats};
 use sqlx::postgres::PgPoolOptions;
@@ -37,6 +38,7 @@ async fn main() {
     let format = telemetry::log_format_from(env::var("LOG_FORMAT").ok().as_deref())
         .unwrap_or_else(|message| panic!("{message}"));
     telemetry::init_logging(format).unwrap_or_else(|message| panic!("{message}"));
+    let metrics = observe::install_metrics().unwrap_or_else(|message| panic!("{message}"));
     let every = worker::interval_from(env::var("STATS_INTERVAL_SECS").ok().as_deref())
         .unwrap_or_else(|message| panic!("{message}"));
     let tokens = Tokens::from_env(env::var("JWT_SECRET").ok().as_deref())
@@ -96,6 +98,14 @@ async fn main() {
         .expect("could not bind the gRPC port");
     tracing::info!(address = %grpc_address, "gRPC listening");
 
+    let metrics_port = env::var("METRICS_PORT").unwrap_or_else(|_| String::from("9100"));
+    let metrics_address = format!("0.0.0.0:{metrics_port}");
+    let metrics_listener = tokio::net::TcpListener::bind(&metrics_address)
+        .await
+        .expect("could not bind the metrics port");
+    tracing::info!(address = %metrics_address, "metrics listening");
+    tokio::spawn(observe::upkeep(metrics.clone()));
+
     let stats = Arc::new(Stats::default());
     let (events, receiver) = Events::channel(stats.clone(), 1024);
     // The worker has its own token: it is cancelled only after the server has stopped.
@@ -146,8 +156,18 @@ async fn main() {
         stop_servers.cancel();
         result
     };
-    let (served, grpc_served) = tokio::join!(http, grpc);
+    let metrics_server = async {
+        let result = serve(
+            metrics_listener,
+            observe::metrics_app(metrics),
+            stop_servers.clone().cancelled_owned(),
+        )
+        .await;
+        stop_servers.cancel();
+        result
+    };
 
+    let (served, grpc_served, metrics_served) = tokio::join!(http, grpc, metrics_server);
     // Both servers are done, so no request can send another event. Now the worker may finish.
     stop_worker.cancel();
     match timeout(Duration::from_secs(5), &mut worker).await {
@@ -160,5 +180,6 @@ async fn main() {
     pool.close().await;
     served.expect("server error");
     grpc_served.expect("gRPC server error");
+    metrics_served.expect("metrics server error");
     tracing::info!("stopped");
 }
