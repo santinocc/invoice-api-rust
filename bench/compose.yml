@@ -93,6 +93,7 @@ services:
       - REDIS_URL
       - OTLP_ENDPOINT
       - TRACE_SAMPLE_RATIO
+      - DB_MAX_CONNECTIONS
     ports:
       - "127.0.0.1:18081:8080"
       - "127.0.0.1:19100:9100"

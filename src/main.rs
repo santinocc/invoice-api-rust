@@ -81,8 +81,13 @@ async fn main() {
         tracing::warn!("auth is OFF (JWT_SECRET is not set): every route is open");
     }
     let database_url = env::var("DATABASE_URL").expect("DATABASE_URL must be set");
+    let max_connections: u32 = env::var("DB_MAX_CONNECTIONS")
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .filter(|&n| n > 0)
+        .unwrap_or(10);
     let pool = PgPoolOptions::new()
-        .max_connections(10)
+        .max_connections(max_connections)
         .connect(&database_url)
         .await
         .expect("could not connect to PostgreSQL");
