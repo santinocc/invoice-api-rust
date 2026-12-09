@@ -42,9 +42,35 @@ Stages 0 to 7 of 8 are finished. This list shows only what is actually done.
 Not done yet:
 
 - [ ] The benchmark again with real CPU limits (2 CPUs per container), since the limits in the Compose file were not applied
-- [ ] Stage 8: README with a diagram, a "what I learned coming from Java and Go" note, Docker image
+- [ ] Stage 8, the last part: a "what I learned coming from Java and Go" note (the diagram and the Docker image are done)
 
 Left out on purpose: Kubernetes (I did it in another project), updating or deleting invoices (the Go service does not have them either), a login endpoint (tokens come from `mint_token`), a token bucket limiter (a fixed window is simpler), cache invalidation (invoices never change) and protection against a cache stampede (many requests for one cold key reach the database together), a rate limit on gRPC, and reading `X-Forwarded-For` behind a proxy, a Grafana dashboard (Prometheus has its own page for looking at the numbers), and reading a trace id that a caller sends (nothing calls this service yet).
+
+## How it fits together
+
+```mermaid
+flowchart LR
+    subgraph service [invoice-api-rust, one process]
+        http[Axum HTTP: JWT, rate limit, request id]
+        grpc[Tonic gRPC: JWT]
+        store[SQLx store]
+        worker[Tokio worker: overdue figures]
+        metrics[Metrics page, port 9100]
+        http --> store
+        grpc --> store
+        http -->|"invoice created (bounded channel)"| worker
+        worker --> store
+    end
+
+    http_client([HTTP client]) -->|"REST, port 8080"| http
+    grpc_client([gRPC client]) -->|"port 50051"| grpc
+    store --> pg[(PostgreSQL)]
+    http -.->|"cache, rate limit counters"| redis[(Redis)]
+    prometheus[Prometheus] -->|"scrapes"| metrics
+    service -.->|"traces, when OTLP_ENDPOINT is set"| jaeger[Jaeger]
+```
+
+Solid arrows are always there. Dotted ones are optional: Redis (cache and limiter) and Jaeger are switched on with environment variables, and the service works without them.
 
 ## Endpoints
 
@@ -245,6 +271,17 @@ curl -s 'localhost:8080/invoices?limit=5'
 ```
 
 The services use these local ports: PostgreSQL 5434, Redis 6380, Prometheus 9090 (<http://localhost:9090>), Jaeger UI 16686 (<http://localhost:16686>), and 4317 and 4318 for traces. The service itself uses 8080 (HTTP), 50051 (gRPC) and 9100 (metrics). The PostgreSQL port differs from the Go project's (5432) so both can run together. The settings are in `.env.example`.
+
+### As a container
+
+```sh
+docker build -t invoice-api-rust .
+docker run --rm -p 8080:8080 -p 50051:50051 -p 9100:9100 \
+  -e DATABASE_URL=postgres://invoice:invoice@host.docker.internal:5434/invoice \
+  invoice-api-rust
+```
+
+The image is about 115 MB: the program built in a Rust image, then copied into a small Debian one and run as a user that is not root. `DATABASE_URL` is the only setting it needs (the example reaches the Compose database through `host.docker.internal`, which Docker Desktop provides); the optional ones are in `.env.example`. The image has not been published anywhere.
 
 ## Test
 
