@@ -13,6 +13,14 @@ RUN if [ "$POOL" != "0" ]; then \
       sed -i "s|return db, nil|db.SetMaxOpenConns($POOL)\n\tdb.SetMaxIdleConns($POOL)\n\treturn db, nil|" internal/postgres/store.go \
       && grep -c "SetMaxIdleConns($POOL)" internal/postgres/store.go; \
     fi
+# ORDERFIX=1 also makes ORDER BY name the table column (invoices.due_date). Without it the query sorts
+# by the due_date::text output column, which cannot use the index, so every list reads and sorts the
+# whole table. The results are the same; only the work differs. The build fails if it did not apply.
+ARG ORDERFIX=0
+RUN if [ "$ORDERFIX" != "0" ]; then \
+      sed -i "s|ORDER BY due_date, id|ORDER BY invoices.due_date, invoices.id|g" internal/postgres/store.go \
+      && test "$(grep -c 'ORDER BY invoices.due_date, invoices.id' internal/postgres/store.go)" = "2"; \
+    fi
 RUN CGO_ENABLED=0 go build -o /out/server ./cmd/server
 
 FROM debian:trixie-20261104-slim

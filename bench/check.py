@@ -13,7 +13,7 @@ import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
-PORTS = {"go": 18080, "rust": 18081, "gopool": 18082}
+PORTS = {"go": 18080, "rust": 18081, "gopool": 18082, "gofixed": 18083}
 COMPOSE = ["docker", "compose", "-f", os.path.join(HERE, "compose.yml")]
 IDS = [line.strip() for line in open(os.path.join(HERE, "payloads", "ids.txt"))]
 CREATE = open(os.path.join(HERE, "payloads", "create.json")).read()
@@ -109,10 +109,10 @@ def run(service):
         subprocess.run(COMPOSE + ["--profile", service, "stop", service], capture_output=True)
 
 
-answers = {service: run(service) for service in ("go", "rust", "gopool")}
+answers = {service: run(service) for service in ("go", "rust", "gopool", "gofixed")}
 go = answers["go"]
 different = 0
-for other in ("rust", "gopool"):
+for other in ("rust", "gopool", "gofixed"):
     for name in go:
         if go[name] == answers[other].get(name):
             print(f"same       {name}  ({go[name][0]})  [{other}]")
@@ -121,6 +121,6 @@ for other in ("rust", "gopool"):
             print(f"DIFFERENT  {name}  [{other}]")
             print("   go:  ", str(go[name])[:300])
             print(f"   {other}:", str(answers[other].get(name))[:300])
-total = 2 * len(go)
-print(f"\n{total - different} of {total} answers (Rust and Go with a pool, against Go) are the same")
+total = 3 * len(go)
+print(f"\n{total - different} of {total} answers (Rust and the two Go variants, against Go) are the same")
 sys.exit(1 if different else 0)

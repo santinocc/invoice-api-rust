@@ -1,5 +1,5 @@
 #!/bin/bash
-# One measurement.  Usage:  bench/run.sh <go|gopool|rust> <w1|w2|w3|w4> <max|rate> <run number> [requests per second]
+# One measurement.  Usage:  bench/run.sh <go|gopool|gofixed|rust> <w1|w2|w3|w4> <max|rate> <run number> [requests per second]
 #   max   as many requests as 50 connections can make
 #   rate  a fixed number of requests per second in total (the last argument), for latency at equal load
 # Set VARIANT=name to label a Rust variant (for example VARIANT=cache with CACHE_ENABLED=true set).
@@ -14,8 +14,9 @@ C="docker compose -f bench/compose.yml"
 case $SERVICE in
   go) PORT=18080 ;;
   gopool) PORT=18082 ;;
+  gofixed) PORT=18083 ;;
   rust) PORT=18081 ;;
-  *) echo "service must be go, gopool or rust"; exit 2 ;;
+  *) echo "service must be go, gopool, gofixed or rust"; exit 2 ;;
 esac
 BASE=http://127.0.0.1:$PORT
 OUT=bench/results/raw

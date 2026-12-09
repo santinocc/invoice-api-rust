@@ -57,6 +57,25 @@ services:
       db:
         condition: service_healthy
 
+  # gopool, and also with the ORDER BY of the list query fixed (see Dockerfile.go).
+  gofixed:
+    profiles: ["gofixed"]
+    build:
+      context: ../../invoice-api
+      dockerfile: ../invoice-api-rust/bench/Dockerfile.go
+      args:
+        POOL: "10"
+        ORDERFIX: "1"
+    <<: *limits
+    environment:
+      - PORT=8080
+      - DATABASE_URL=postgres://invoice:invoice@db:5432/${BENCH_DB:-bench}
+    ports:
+      - "127.0.0.1:18083:8080"
+    depends_on:
+      db:
+        condition: service_healthy
+
   rust:
     profiles: ["rust"]
     build:
