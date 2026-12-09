@@ -31,6 +31,8 @@ for round in $(seq 1 "$ROUNDS"); do
         done
         if [ "$RATE" = 0 ]; then echo "no rate given for $workload"; continue; fi
       fi
+      CONNS=50; [ "$MODE" = rate ] && [ "$workload" = w4 ] && CONNS=10   # w4 runs at a very low rate
+      export CONNS
       echo "$(date +%H:%M:%S) round $round $service $workload $MODE $RATE"
       if ! bench/run.sh "$service" "$workload" "$MODE" "$round" "$RATE" >/dev/null 2>&1; then
         echo "$(date +%H:%M:%S) FAILED round $round $service $workload"

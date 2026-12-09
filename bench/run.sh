@@ -2,6 +2,7 @@
 # One measurement.  Usage:  bench/run.sh <go|gopool|gofixed|rust> <w1|w2|w3|w4> <max|rate> <run number> [requests per second]
 #   max   as many requests as 50 connections can make
 #   rate  a fixed number of requests per second in total (the last argument), for latency at equal load
+# Set CONNS=10 to use fewer connections for w2-w4 (useful at a low fixed rate).
 # Set VARIANT=name to label a Rust variant (for example VARIANT=cache with CACHE_ENABLED=true set).
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -24,8 +25,11 @@ mkdir -p "$OUT"
 NAME=$SERVICE-$VARIANT-$WORKLOAD-$MODE-$N
 rm -f "$OUT/$NAME".*
 
+CONNS=${CONNS:-50}   # connections for w2-w4 (w1 always uses 50, shared between 20 invoices)
 QPS=()   # the per-connection rate limit hey takes; empty means no limit
-if [ "$MODE" = rate ]; then QPS=(-q $((RATE / 50))); fi
+if [ "$MODE" = rate ]; then
+  if [ "$WORKLOAD" = w1 ]; then QPS=(-q $((RATE / 50))); else QPS=(-q $((RATE / CONNS))); fi
+fi
 
 # Starts the load for $1 seconds and writes what hey sees to files starting with $2.
 load() {
@@ -40,11 +44,11 @@ load() {
       done <bench/payloads/ids.txt
       wait "${pids[@]}" ;;
     w2)
-      hey -z "${seconds}s" -c 50 ${QPS[@]+"${QPS[@]}"} -o csv "$BASE/invoices?limit=20" >"${prefix}.part0.csv" 2>/dev/null ;;
+      hey -z "${seconds}s" -c "$CONNS" ${QPS[@]+"${QPS[@]}"} -o csv "$BASE/invoices?limit=20" >"${prefix}.part0.csv" 2>/dev/null ;;
     w3)
-      hey -z "${seconds}s" -c 50 ${QPS[@]+"${QPS[@]}"} -m POST -T application/json -D bench/payloads/create.json -o csv "$BASE/invoices" >"${prefix}.part0.csv" 2>/dev/null ;;
+      hey -z "${seconds}s" -c "$CONNS" ${QPS[@]+"${QPS[@]}"} -m POST -T application/json -D bench/payloads/create.json -o csv "$BASE/invoices" >"${prefix}.part0.csv" 2>/dev/null ;;
     w4)
-      hey -z "${seconds}s" -c 50 ${QPS[@]+"${QPS[@]}"} -m POST -T application/json -D bench/payloads/reconcile.json -o csv "$BASE/reconcile" >"${prefix}.part0.csv" 2>/dev/null ;;
+      hey -z "${seconds}s" -c "$CONNS" ${QPS[@]+"${QPS[@]}"} -m POST -T application/json -D bench/payloads/reconcile.json -o csv "$BASE/reconcile" >"${prefix}.part0.csv" 2>/dev/null ;;
     *) echo "workload must be w1, w2, w3 or w4"; exit 2 ;;
   esac
 }
