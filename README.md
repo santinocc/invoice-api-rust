@@ -6,7 +6,7 @@ This is a learning project, built with guidance from Claude Code. The assistant 
 
 ## Status
 
-Stages 0 to 7 of 8 are finished. This list shows only what is actually done.
+All 8 stages are finished. This list shows only what is actually done.
 
 - [x] A Cargo project with the compiler pinned (Rust 1.99.0), and CI that runs `cargo fmt --check`, `cargo clippy` and `cargo test`
 - [x] A local environment in Docker Compose: PostgreSQL, Redis and Jaeger (a trace viewer)
@@ -37,12 +37,12 @@ Stages 0 to 7 of 8 are finished. This list shows only what is actually done.
   - traces with OpenTelemetry to Jaeger, only when `OTLP_ENDPOINT` is set
   - Prometheus is in the Docker Compose file, ready to read the metrics
 - [x] Stage 7, the Go-vs-Rust benchmark, with its scripts and results (see [Benchmark](#benchmark))
+- [x] Stage 8, the write-up: an architecture diagram, a Dockerfile (see [As a container](#as-a-container)) and a note on what I learned coming from Java and Go
 - [x] 214 tests: 126 unit tests, 16 API tests (the whole app, with a real database), 9 auth tests, 7 cache tests, 9 rate limiter tests (these need Redis), 7 tests of the other metrics, 8 tests of the request metrics and ids, 5 trace tests (the spans are read from memory, Jaeger is not needed), 10 gRPC tests (the service directly, over a real port with the generated client, and with tokens), 2 shutdown tests, 10 store tests and 5 worker tests. Each database test creates its own throwaway database. CI runs them against PostgreSQL and Redis services.
 
 Not done yet:
 
 - [ ] The benchmark again with real CPU limits (2 CPUs per container), since the limits in the Compose file were not applied
-- [ ] Stage 8, the last part: a "what I learned coming from Java and Go" note (the diagram and the Docker image are done)
 
 Left out on purpose: Kubernetes (I did it in another project), updating or deleting invoices (the Go service does not have them either), a login endpoint (tokens come from `mint_token`), a token bucket limiter (a fixed window is simpler), cache invalidation (invoices never change) and protection against a cache stampede (many requests for one cold key reach the database together), a rate limit on gRPC, and reading `X-Forwarded-For` behind a proxy, a Grafana dashboard (Prometheus has its own page for looking at the numbers), and reading a trace id that a caller sends (nothing calls this service yet).
 
@@ -242,6 +242,14 @@ With the Go service as I wrote it, Rust was faster on all four workloads, betwee
 - Synthetic data, one data size, one machine: no confidence intervals beyond the minimum and maximum of 5 runs in the summary file.
 
 To repeat it, see [`bench/README.md`](bench/README.md).
+
+## What I learned coming from Java and Go
+
+- **Layout.** The tests in `tests/` are separate programs, so they can only use code from a library crate: `src/lib.rs` holds the modules and `src/main.rs` just starts the program. Builds felt slower than in Go; I did not measure it.
+- **Errors.** There is more to write than in Go: every kind of failure is its own case in an enum, and the compiler makes every `match` cover all of them. In exchange the signature of a function says what can fail, and I cannot forget to turn an error into an HTTP status.
+- **Async.** A Rust future does nothing until it is awaited, and the runtime (Tokio) is a choice, where goroutines come with Go. When a client disconnects, the request's future is dropped half way, so the in-flight gauge needed a `Drop` guard (and a test) to count down.
+- **SQL checked at build time.** `sqlx::query!` checks each query against the database when the program is built, and the saved `.sqlx` data lets CI do the same without one. The price is regenerating that data when a query changes.
+- **The learning curve.** Rust took me longer than Go: ownership, lifetimes and traits (the `Auth<L>` extractor) are more to learn before the code feels natural.
 
 ## Requirements
 
