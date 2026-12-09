@@ -1,9 +1,8 @@
 # The benchmark set-up: PostgreSQL, one service under test at a time, and the extras for the variants.
-# Both services get the same limits. Start one with:  docker compose -f bench/compose.yml --profile go up -d go
+# Both services get the same memory limit. There is no CPU limit: `cpus:` is ignored by Compose 2.6.1, so the measured runs had none (`deploy.resources.limits.cpus` would apply one). Start one with:  docker compose -f bench/compose.yml --profile go up -d go
 name: invoice-bench
 
 x-limits: &limits
-  cpus: 2
   mem_limit: 512m
 
 services:
@@ -15,7 +14,6 @@ services:
       POSTGRES_DB: postgres
     ports:
       - "127.0.0.1:5435:5432"
-    cpus: 2
     mem_limit: 1g
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U invoice -d postgres"]

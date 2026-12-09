@@ -6,7 +6,7 @@ This is a learning project, built with guidance from Claude Code. The assistant 
 
 ## Status
 
-Stages 0 to 6 of 8 are finished. This list shows only what is actually done.
+Stages 0 to 7 of 8 are finished. This list shows only what is actually done.
 
 - [x] A Cargo project with the compiler pinned (Rust 1.99.0), and CI that runs `cargo fmt --check`, `cargo clippy` and `cargo test`
 - [x] A local environment in Docker Compose: PostgreSQL, Redis and Jaeger (a trace viewer)
@@ -36,11 +36,12 @@ Stages 0 to 6 of 8 are finished. This list shows only what is actually done.
   - Prometheus metrics on their own port: requests by route and status, how long they take, requests in flight, cache, rate limiter, gRPC calls, the worker's figures and the database pool
   - traces with OpenTelemetry to Jaeger, only when `OTLP_ENDPOINT` is set
   - Prometheus is in the Docker Compose file, ready to read the metrics
+- [x] Stage 7, the Go-vs-Rust benchmark, with its scripts and results (see [Benchmark](#benchmark))
 - [x] 214 tests: 126 unit tests, 16 API tests (the whole app, with a real database), 9 auth tests, 7 cache tests, 9 rate limiter tests (these need Redis), 7 tests of the other metrics, 8 tests of the request metrics and ids, 5 trace tests (the spans are read from memory, Jaeger is not needed), 10 gRPC tests (the service directly, over a real port with the generated client, and with tokens), 2 shutdown tests, 10 store tests and 5 worker tests. Each database test creates its own throwaway database. CI runs them against PostgreSQL and Redis services.
 
 Not done yet:
 
-- [ ] Stage 7: the Go-vs-Rust benchmark
+- [ ] The benchmark again with real CPU limits (2 CPUs per container), since the limits in the Compose file were not applied
 - [ ] Stage 8: README with a diagram, a "what I learned coming from Java and Go" note, Docker image
 
 Left out on purpose: Kubernetes (I did it in another project), updating or deleting invoices (the Go service does not have them either), a login endpoint (tokens come from `mint_token`), a token bucket limiter (a fixed window is simpler), cache invalidation (invoices never change) and protection against a cache stampede (many requests for one cold key reach the database together), a rate limit on gRPC, and reading `X-Forwarded-For` behind a proxy, a Grafana dashboard (Prometheus has its own page for looking at the numbers), and reading a trace id that a caller sends (nothing calls this service yet).
@@ -139,6 +140,82 @@ docker compose up -d prometheus
 then open <http://localhost:9090>, choose Status, then Targets: `invoice-api-rust` should be `UP`. A query to try: `rate(http_requests_total[1m])`.
 
 **Traces.** Start the service with `OTLP_ENDPOINT=http://127.0.0.1:4317`, make some requests, open Jaeger at <http://localhost:16686>, choose the service `invoice-api-rust` and click Find Traces. A request is one trace: the `request` span holds the steps inside it as children (`rate_limit.check`, `cache.get`, `store.get_invoice`, `cache.put`). gRPC calls are traces too, and so is each refresh of the stats worker. Traces are sent in batches, and the last ones are sent when the program stops. Without `OTLP_ENDPOINT` nothing is sent, but the spans are still created, which costs a little; Stage 7 measures it.
+
+## Benchmark
+
+The Go service and this one, measured under the same conditions: same database and data, same load tool, both in containers with the same memory limit and no CPU limit. Every number comes from the scripts in [`bench/`](bench/) and the full table is in [`bench/results/summary.md`](bench/results/summary.md). This is a small experiment on a laptop, not a verdict on two languages: read "What this does not show" before quoting any number.
+
+**Setup.** Apple M1 (8 cores, 8 GB), macOS 15.6, Docker with a 4 CPU / 4 GB virtual machine. Each service in its own container with a 512 MB memory limit, PostgreSQL 17.10 with 1 GB, and no CPU limit: the containers share the virtual machine's 4 CPUs (the CPU limits in my Compose file were ignored by the Compose version I used, which I only found at the end, see "What this does not show"). Release builds (Go 1.27.4, Rust 1.99.0), linux/arm64. The load comes from [`hey`](https://github.com/rakyll/hey) 0.1.5 on the host. The database holds 10,000 invoices with 3 items each and is copied fresh from a seed before every run. Before any timing, `bench/check.py` sends the same 72 requests to every service and requires the same answers (it found one real difference, an error message, which is fixed).
+
+**Method.** A run is a 10-second warm-up and then 30 seconds of load. Each cell is the median of 5 runs, taken in rounds with the order of the services flipped every round, so a warming laptop does not favour one of them. Percentiles are exact, computed from every request. There are two ways of loading: *maximum throughput* (50 connections, as many requests as they can make) and *a fixed rate* (about half of what the slowest service can do, to compare latency at equal load).
+
+Four workloads: **w1** `GET /invoices/{id}` (20 different invoices), **w2** `GET /invoices?limit=20`, **w3** `POST /invoices`, **w4** `POST /reconcile` with 110 transactions.
+
+Besides the Go service as it is (`go`), there are two Go builds made only for this benchmark (the Go repository is not changed): `go, pool 10` limits the database pool to 10 connections, like this service, and `go, pool 10 + ORDER BY` also qualifies the column in the list query's `ORDER BY` (see "Two findings").
+
+### Maximum throughput
+
+Requests per second, median of 5 (p95 latency in ms in brackets). Higher is better for the first number, lower for the second.
+
+| | go | go, pool 10 | go, pool 10 + ORDER BY | rust |
+|---|---|---|---|---|
+| w1 read one | 827 (306) | 4078 (27) | not measured | 3022 (32) |
+| w2 list 20 | 499 (292) | 641 (207) | 4069 (30) | 2976 (32) |
+| w3 create | 587 (325) | 1823 (72) | not measured | 1814 (51) |
+| w4 reconcile | 35 (2995) | 51 (2416) | not measured | 73 (944) |
+
+Peak memory is under 16 MiB for every service on w1 to w3. On w4 it is 235 MiB for `go`, 97 MiB for `go, pool 10` and 31 MiB for `rust`.
+
+### Latency at a fixed rate
+
+The same load for everyone: w1 400, w2 250 and w3 250 requests per second, w4 20 per second on 10 connections. p50 / p95 in ms, lower is better. The plain Go service could not keep up with the rate on w1 to w3 (it made 377, 245 and 242 per second), so its latencies come from a saturated service.
+
+| | go | go, pool 10 | go, pool 10 + ORDER BY | rust |
+|---|---|---|---|---|
+| w1 at 400/s | 31.6 / 216 | 3.0 / 14 | not measured | 12.1 / 32 |
+| w2 at 250/s | 138 / 286 | 43 / 105 | 18 / 44 | 15 / 43 |
+| w3 at 250/s | 121 / 292 | 24 / 55 | not measured | 25 / 63 |
+| w4 at 20/s | 207 / 424 | 183 / 328 | not measured | 129 / 269 |
+
+### Two findings about the Go service
+
+Both were found by the benchmark, not planned.
+
+1. **The connection pool.** Go's `database/sql` has no limit on open connections and keeps only 2 idle ones, so under 50 clients it opened and closed connections all the time: 46 connections at once, against 10 for the Rust service. Limiting the pool to 10 made `go` between 3 and 5 times faster on w1 and w3.
+2. **The list query.** `SELECT ..., due_date::text AS due_date ... ORDER BY due_date, id` sorts by the text output column, not by the table column, so PostgreSQL cannot use the index and reads the whole table for every list (`EXPLAIN`: 124 pages and 3.3 ms, against 23 pages and 0.4 ms when the column is qualified as `invoices.due_date`). The results are identical; the cost is not, and it grows with the table. The Rust query qualifies the column. The same unqualified `ORDER BY` is in Go's reconcile query. The Go repository has not been changed.
+
+### What Rust does on top, and what it costs
+
+This service does more work per request than the Go one: a request id, a tracing span, request metrics, and optionally JWT checks, a Redis cache, a Redis rate limiter and traces. These are Rust variants, each measured at maximum throughput next to the default (requests per second, median of 5):
+
+| | w1 | w2 | w3 |
+|---|---|---|---|
+| default (all of these off) | 3022 | 2976 | 1814 |
+| database pool of 50 | 3400 | 3589 | 2254 |
+| Redis cache on | 9514 | not measured | not measured |
+| rate limiter (very high limit) | 3008 | 3003 | not measured |
+| JWT checks on | 3048 | 3267 | not measured |
+| traces to Jaeger, every request | 2643 | 2772 | not measured |
+| ablation: no request-id, trace or metrics layers | 3233 | 3467 | 1941 |
+
+The cache row is the cost of a hit against a database read, not a hit rate. The ablation is a throwaway build, not in this repository. Measuring the default again right after it gave 2818, 3110 and 1688, so differences under about 7% are noise.
+
+### What I take from these numbers
+
+With the Go service as I wrote it, Rust was faster on all four workloads, between 2 and 6 times. Most of that came from two problems in the Go service, not from Go itself: a database pool with no limit, and an `ORDER BY` that could not use the index. With both fixed, Go was about 35% faster than Rust on the two read endpoints (`GET /invoices/{id}` and the list), tied on creating invoices, and slower on the reconcile endpoint, which is CPU-heavy: there Rust did 1.4 times the throughput and used about a third of the memory. So which language fits depends on the traffic: a read-heavy service favours Go in this test, a reconcile-heavy or memory-limited one favours Rust. Part of Rust's deficit on reads is work this service does on every request (about 7 to 17% in the ablation) and part is a small pool (12 to 24%), but I did not find the rest. At maximum throughput the service used about one core and the database a little more than one, out of the four the Docker VM has, so the limit was something else, probably time spent waiting on database round trips, and I did not measure which. These are 30-second runs on a laptop, so I trust differences of 10% or more and nothing smaller. Next I would run the load generator on a separate machine and look at the database round trips with tracing.
+
+### What this does not show
+
+- A laptop is not a server: the load generator, both services and PostgreSQL share one machine, and Docker on a Mac runs in a virtual machine.
+- Runs last 30 seconds on a database with 10,000 invoices that fits in memory. Nothing here says how either service behaves for hours or with a large table.
+- `hey` runs one process per invoice for w1, and its latency figures include its own scheduling.
+- Both services were tested as they are, not tuned. The Go service with a pool limit is a change made only for this benchmark.
+- With equal pool and equal query plan, the Go service was still about 30 to 35% faster than this one on w1 and w2 at maximum throughput. Removing the request-id, trace and metrics layers recovered 7 to 15% and a larger pool 12 to 24%, so those are part of it. I did not find the rest and I do not claim a cause.
+- The containers had no CPU limit: `cpus: 2` in the Compose file was ignored (the Compose version I used needs `deploy.resources.limits.cpus`), and I saw it only at the end because the database used 3 cores in one run. Memory limits did apply. All services ran under the same conditions, but not the "2 CPUs each" I designed, and the numbers could change with real limits.
+- At maximum throughput the service used about one core and the database a little more than one (see `bench/cpu.sh` and the table in `bench/results/summary.md`), out of the VM's four. The exception is the list endpoint of the plain Go service, where the database used about 3 cores and the service 24%: that run was limited by the database. For the rest I think the limit was waiting, but I did not measure it.
+- Synthetic data, one data size, one machine: no confidence intervals beyond the minimum and maximum of 5 runs in the summary file.
+
+To repeat it, see [`bench/README.md`](bench/README.md).
 
 ## Requirements
 
